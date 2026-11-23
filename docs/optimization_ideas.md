@@ -1,9 +1,9 @@
 # Optimization ideas
 
 Each idea below is a change to the v1 GPU code with the reason it should
-help and how to check it. Read [problem.md](problem.md) first. Nothing here
-has been measured on a GPU yet: profile v1 (`scripts/profile_gpu.sbatch`)
-before choosing, and log every step (README, "Workflow").
+help and how to check it. Read [problem.md](problem.md) first. The status
+line under each idea says what log.txt records about it; log every step
+(README, "Workflow").
 
 ## Rules for every change
 
@@ -28,7 +28,7 @@ is gone. With one batch, keep `A` and `T1` from the B pass, write
 product of step 7. It costs one more `nao x nao x naux` buffer (1.74 GB for
 `water16`) and removes the cost of step 6 entirely.
 
-Done in v3 (log.txt) without the extra buffer: `Gamma[mu][nu][p]` overwrites
+Status: done in v3 (log.txt) without the extra buffer: `Gamma[mu][nu][p]` overwrites
 `A` only after its last use in step 7. The gradient pass runs the batches in
 reverse order, so with many batches the last one of the B pass is reused as
 well. Since v6 the kept half-transformed array is `(o nu|P)`, the occupied
@@ -47,6 +47,11 @@ check `ptxas` (registers, stack frame) in `make.out`, and keep the general
 code for the rest. Count the tasks per class first: the s and p classes
 dominate for water.
 
+Status: not tried. After v4, v5, v8 and v12 (log.txt) the classes with s
+and p auxiliary shells are 31 percent of the deriv3c kernel time on
+`water16` (12 of 39 ms, nsys), and the f and d classes that dominate would
+spill if unrolled.
+
 ## 3. Contract the density before the Hermite integrals (derivative kernel)
 
 `shell_triple_3c_deriv` forms, for every function triple, six shifted
@@ -57,6 +62,13 @@ the shifted E coefficients for the derivative with respect to A), then
 (function pairs x terms) to (Hermite terms), about an order of magnitude for
 the d and f classes. This is the standard structure of J-engine gradient
 codes. Check it against `make test` first; the CPU shares the header.
+
+Status: the auxiliary half is done. v5 differentiates with respect to the
+auxiliary center by a Hermite index shift of the `W` that the derivative
+with respect to A already needs, and v8 sums the bra factors of the three
+derivative terms of a direction once (log.txt). The bra density per
+primitive pair needs `ncart(LC) x (H(LAB) + 3 H(LAB + 1))` values per
+thread, too many for registers in the classes that dominate.
 
 ## 4. Screen (shell pair, auxiliary shell) tasks
 
@@ -71,12 +83,18 @@ prefactor and the distance between the pair center and the auxiliary atom
 (the Coulomb tail of a compact charge distribution). Report the skipped
 fraction and the error.
 
+Status: not done. A threshold on the integrals is a new approximation, which
+needs agreement like idea 10.
+
 ## 5. Far-field Boys function
 
 For `T = a |PC|^2 >= 45`, `F_n(T) = (2n-1)!! / 2^(n+1) sqrt(pi / T^(2n+1))`
 to double precision: no `exp`, `erf` or series. sgX measured 87% of its Boys
 evaluations in that range for water16 (idea 4 there); count it here with the
 auxiliary exponents.
+
+Status: not tried. The Boys function matters only in the small classes,
+31 percent of the deriv3c kernel time on `water16` after v12.
 
 ## 6. Use the (i, j) symmetry of the pair loop
 
@@ -86,6 +104,11 @@ it, but `Gh`, `P_vir` and `P_occ` then need the transposed contributions as
 well. Step 4 is about 2.6 x 10^12 flop for `water16` (0.4 s at peak), so this
 matters most for larger systems.
 
+Status: not done. `Gh` and `P_vir` can be accumulated from the pairs
+`j <= i` alone, but `P_occ` pairs `t_ij` with `t_il` for every `j` and `l`,
+so the triangular loop would have to keep half of the amplitudes: 1.7 GB for
+`water16`, 27 GB for `water32`.
+
 ## 7. Amplitude kernel: avoid the strided read
 
 `amplitudes_kernel` reads `V[b][j][a]` for every `V[a][j][b]`: neighboring
@@ -93,6 +116,9 @@ threads read addresses `nact * nvir` doubles apart. Stage tiles of `V` in
 shared memory and transpose there, or form `V` in the swapped order with a
 second product if that turns out cheaper. Measure the kernel time per `i`
 first; it may be small next to the products.
+
+Status: done in v10 (log.txt), shared-memory tiles of 32 x 32; the kernel
+went from 31 to 16 ms on `water16`.
 
 ## 8. Overlap with streams
 
@@ -102,6 +128,11 @@ streams and double-buffered batch workspace, the integral kernels of batch
 k + 1 run during the products of batch k. Only worth it when there are
 several batches or when the kernels and the products take similar time.
 
+Status: done for the class launches of the integral kernels in v7 (log.txt):
+eight streams, deriv3c 1.45x faster on `water16`. The overlap of
+consecutive pair-loop iterations (v11) gained 0.6 percent for two more
+amplitude buffers and was not kept: the products already fill the GPU.
+
 ## 9. Larger systems
 
 Memory grows as `nocc x nvir x naux` for `B` and as `nact x nvir^2` for each
@@ -110,6 +141,12 @@ loop into blocks of `j`, and keep `B` in pinned host memory and stream the
 blocks it needs when it does not fit. This is what makes systems beyond
 about 40 waters possible on one V100.
 
+Status: measured, not done. `water24` and `water32` run on one 32 GB V100
+(`water32` in two batches; the batch planner keeps the local memory of the
+integral kernels free since the fix entry in log.txt). The persistent arrays
+grow as about 163 KB x N^3 for N waters (`B`, `Gamma`, the pair-loop
+buffers), so beyond about 56 waters they alone exceed 32 GB.
+
 ## 10. Lower precision for the pair loop (needs team agreement)
 
 The V100 runs FP32 at twice the FP64 rate. MP2 correlation energies are
@@ -117,6 +154,9 @@ known to tolerate single-precision matrix products with a correction step
 (Olivares-Amaya et al. 2010, J. Chem. Theory Comput., doi:10.1021/ct900543q).
 It changes the numbers, so use it only with an error bound that keeps every
 output inside the tolerance, and agree on it first.
+
+Status: not done; it needs agreement. On `water16` the pair loop is now
+about 77 percent of the time and runs at the speed of its FP64 products.
 
 ## Suggested order
 

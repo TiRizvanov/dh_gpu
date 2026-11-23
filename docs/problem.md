@@ -157,18 +157,28 @@ reference took 95 s on the same laptop (8 threads).
 - If you change `src/hermite.h`, `src/integrals.h` or `src/boys.h`, run
   `make test` (no GPU needed): the CPU reference shares those headers.
 
-## Facts about the v1 GPU code
+## Facts about the GPU code
+
+`log.txt` records every version with its timing, profile and checks. The
+code differs from v1, the first build, in these points:
 
 - Steps 1, 3, 4, 5, 7 and 9 are cuBLAS and cuSOLVER calls through row-major
-  wrappers (`gemm_rm`, `gemm_rm_batched` in `src/dh_gpu.h`); their call
-  sequence was replayed on the CPU with column-major semantics and matches
-  the reference to 1e-15.
+  wrappers (`gemm_rm`, `gemm_rm_batched` in `src/dh_gpu.h`). In step 4 the
+  `V` and `Gh` products run at about 6 TFLOP/s, 85 percent of the V100's
+  FP64 peak; `P_occ` is one strided batch of `nvir` small products (v2), and
+  the amplitude kernel reads through shared-memory tiles (v10).
+- Step 3 transforms the occupied index first (v6), step 5 forms `gamma` as
+  `(Gamma^T B) L^-1` (v9), and the gradient pass starts with the integrals
+  of the last B-pass batch, the only one that is not a remainder (v3, v13).
 - Steps 2, 6 and 8 (and the two-center kernels) map one thread to one
-  (shell pair, auxiliary shell) task, with one launch per class
-  (l_i, l_j, l_P), 24 classes for each three-center kernel. `blockIdx.y`
-  picks the shell pair, the threads of a block take consecutive auxiliary
-  shells. The integral loops are not unrolled, so the per-thread arrays (`R`,
-  `W`, the output block) live in local memory.
-- The kernels have only been compiled by clang's CUDA front end (syntax and
-  host/device checks for sm_70, no warnings). Building with nvcc and running
-  `scripts/check_gpu.sbatch` on the cluster is the first step.
+  (shell pair, auxiliary shell) task with one launch per class
+  (l_i, l_j, l_P): one warp per block, 32, 16 or 8 lanes per shell pair
+  (v4), and the class launches run concurrently on eight streams (v7).
+  deriv3c gives each auxiliary primitive its own lane (v12), differentiates
+  with respect to the auxiliary center by a Hermite shift (v5) and sums the
+  bra factors of its three terms per direction once (v8). The integral loops
+  are not unrolled, so the per-thread arrays (`R`, `W`, the density block)
+  live in local memory; the batch planner keeps that memory free (fix entry).
+- On `water16` the pair loop is about 77 percent of the time and runs at the
+  speed of its FP64 matrix products; the transforms, the integral kernels and
+  the rest take the other 23 percent.
