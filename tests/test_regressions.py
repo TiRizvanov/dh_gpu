@@ -122,7 +122,7 @@ class BatchScripts(unittest.TestCase):
         result = run(["bash", str(ROOT / "scripts/check_gpu.sbatch")], self.work, CUDA_HOME=str(cuda),
                      FAIL_STATUS="0")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.count("sanitizer"), 4)
+        self.assertEqual(result.stdout.count("sanitizer"), 5)
 
     def test_profile_script_success_and_failures(self):
         cuda = self.work / "cuda"
