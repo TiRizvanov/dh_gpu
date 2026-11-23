@@ -92,6 +92,18 @@ static DeviceData upload_system(const System &sys, const PairData &pair_data, in
     gpu.d_prims = to_device(pair_data.prims);
     gpu.d_hermite_E = to_device(pair_data.hermite_E);
     gpu.d_aux_shells = to_device(sys.aux_shells);
+    std::vector<Shell> prim_shells;
+    gpu.aux_prim_first.push_back(0);
+    for (const Shell &sh : sys.aux_shells) {
+        for (int ic = 0; ic < sh.nprim; ++ic) {
+            Shell prim = sh;
+            prim.nprim = 1;
+            prim.prim_offset = sh.prim_offset + ic;
+            prim_shells.push_back(prim);
+        }
+        gpu.aux_prim_first.push_back((int)prim_shells.size());
+    }
+    gpu.d_aux_prim_shells = to_device(prim_shells);
     gpu.d_aux_exponents = to_device(sys.aux_exponents);
     gpu.d_aux_coefficients = to_device(sys.aux_coefficients);
     gpu.d_mo_coeff = to_device(sys.mo_coeff);
@@ -149,6 +161,7 @@ static void free_device(DeviceData &gpu)
     CUDA_CHECK(cudaFree(gpu.d_pairs));
     CUDA_CHECK(cudaFree(gpu.d_prims));
     CUDA_CHECK(cudaFree(gpu.d_aux_shells));
+    CUDA_CHECK(cudaFree(gpu.d_aux_prim_shells));
     CUDA_CHECK(cudaFree(gpu.d_info));
     CUBLAS_CHECK(cublasDestroy(gpu.cublas));
     CUSOLVER_CHECK(cusolverDnDestroy(gpu.cusolver));

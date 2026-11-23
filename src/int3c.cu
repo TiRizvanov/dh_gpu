@@ -5,7 +5,8 @@
 // deriv3c is the kernel to optimize (docs/problem.md).
 //
 // Mapping: one thread per (orbital shell pair, auxiliary shell) task, one
-// launch per class (l_i, l_j, l_P), one warp per block. The class launches run
+// launch per class (l_i, l_j, l_P), one warp per block; deriv3c takes the
+// auxiliary shells one primitive at a time (launch_deriv3c). The class launches run
 // concurrently on the class streams (dh_gpu.h). The auxiliary shells
 // of angular momentum l_P in the batch are cut into segments of seg
 // consecutive shells (32, or 16 or 8 when the batch has few of them, as for
@@ -166,19 +167,22 @@ static void launch_int3c(const DeviceData &gpu, const AuxBatch &batch, int &laun
     CUDA_CHECK(cudaGetLastError());
 }
 
+// deriv3c differentiates against the one-primitive auxiliary shells: the derivative is linear in
+// the auxiliary function and every lane adds into the gradient, so the primitives of a contracted
+// shell (3 per f shell of def2-SVP-RI) run on separate lanes instead of one after another.
 template <int LA, int LB, int LC>
 static void launch_deriv3c(const DeviceData &gpu, const AuxBatch &batch, int &launch)
 {
     const int pair0 = gpu.class_offset[pair_class(LA, LB)];
     const int npairs = gpu.class_offset[pair_class(LA, LB) + 1] - pair0;
-    const int shell0 = batch.l_offset[LC];
-    const int nshells = batch.l_offset[LC + 1] - shell0;
+    const int prim0 = gpu.aux_prim_first[batch.l_offset[LC]];
+    const int nprims = gpu.aux_prim_first[batch.l_offset[LC + 1]] - prim0;
     dim3 blocks, threads;
     int seg;
-    if (!launch_shape(npairs, nshells, blocks, threads, seg))
+    if (!launch_shape(npairs, nprims, blocks, threads, seg))
         return;
     deriv3c_kernel<LA, LB, LC><<<blocks, threads, 0, next_class_stream(gpu, launch)>>>(
-        gpu.d_shells, gpu.d_pairs + pair0, npairs, gpu.d_prims, gpu.d_hermite_E, gpu.d_aux_shells + shell0, nshells,
+        gpu.d_shells, gpu.d_pairs + pair0, npairs, gpu.d_prims, gpu.d_hermite_E, gpu.d_aux_prim_shells + prim0, nprims,
         gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.nao, batch.p0, batch.p1 - batch.p0, seg, gpu.d_A3,
         gpu.d_grad);
     CUDA_CHECK(cudaGetLastError());
