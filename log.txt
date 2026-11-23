@@ -78,3 +78,10 @@ references: docs/optimization_ideas.md idea 7; CUDA C++ Best Practices Guide, co
 RESULT water8_def2svp_b2plyp total_ms=57.473 pair_loop_ms=26.167 int3c_ms=4.590 deriv3c_ms=16.459 max_err=2.52e-13 PASS
 RESULT water16_def2svp_b2plyp total_ms=588.021 pair_loop_ms=446.796 int3c_ms=16.028 deriv3c_ms=40.836 max_err=5.51e-13 PASS
 v9 in the same job (gpu2): water16 total 600.023 -> 588.021 ms (1.020x), pair loop 460.675 -> 446.796 ms; nsys: amplitudes_kernel 31.4 -> 15.8 ms for the 64 iterations (0.25 ms each, 105 MB read and 105 MB written: 840 GB/s); water8 57.120 -> 57.473 ms (noise); ptxas: 55 registers, 8704 bytes shared memory; max_err 7.10e-13 -> 5.51e-13 (the energy sums run in a different order); compute-sanitizer racecheck 0 hazards, memcheck (leak check) and initcheck clean; all five systems PASS; kept
+
+commit 98b0cc7 (branch v11-pair-loop-streams, not merged)
+v11 (not kept): overlap consecutive iterations of the pair loop on two blocking streams, one forming V_i and the amplitudes of i into buffer i % 2, the other the Gh, P_vir and P_occ products of i, with events for the reuse of the two amplitude buffers (docs/optimization_ideas.md, idea 8)
+references: docs/optimization_ideas.md idea 8; cuBLAS documentation, section 2.1.6 (parallelism with streams, cublasSetStream)
+RESULT water8_def2svp_b2plyp total_ms=56.538 pair_loop_ms=24.323 int3c_ms=4.650 deriv3c_ms=17.366 max_err=2.51e-13 PASS
+RESULT water16_def2svp_b2plyp total_ms=583.188 pair_loop_ms=442.934 int3c_ms=16.079 deriv3c_ms=41.290 max_err=5.52e-13 PASS
+v10 in the same job (gpu2): water16 pair loop 446.009 -> 442.934 ms, total 586.716 -> 583.188 ms (1.006x); water8 pair loop 26.167 -> 24.323 ms, total 56.748 -> 56.538 ms; the products already fill the GPU, so only the amplitude kernel and the P_occ batch have room to overlap; not kept: 0.6 percent for a second pair of nvir x nact x nvir buffers (105 MB on water16, 2.8 GB on water48, which would shrink the largest system that fits) and the event logic; correct (all five systems PASS, compute-sanitizer clean)
