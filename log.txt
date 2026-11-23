@@ -64,3 +64,10 @@ references: Helgaker, Jorgensen, Olsen, Molecular Electronic-Structure Theory, s
 RESULT water8_def2svp_b2plyp total_ms=57.650 pair_loop_ms=26.554 int3c_ms=4.782 deriv3c_ms=15.832 max_err=2.47e-13 PASS
 RESULT water16_def2svp_b2plyp total_ms=607.921 pair_loop_ms=460.521 int3c_ms=16.084 deriv3c_ms=41.005 max_err=7.12e-13 PASS
 v7 in the same job, node gpu2 (the earlier entries ran on gpu1, where the pair-loop products are about 7 percent slower: v7 took 674.668 ms there and 622.396 ms here, so only the ratios of this entry compare with them): water16 total 622.396 -> 607.921 ms (1.024x), deriv3c 57.558 -> 41.005 ms (1.40x); water8 total 67.683 -> 57.650 ms (1.17x), deriv3c 25.499 -> 15.832 ms (1.61x); nsys of v8 on water16: (pp|f) 6.7 ms (v5: 10.2), (dp|f) 6.5 (12.0), (dp|d) 5.1 (8.4), (dd|f) 5.0 (9.5); make test (CPU, shared header) gives the same errors as before; max_err unchanged; compute-sanitizer memcheck (leak check) and initcheck clean; all five systems PASS; kept
+
+commit 834314d
+v9: step 5 forms gamma = Gamma^T c with c = L^-T B as (Gamma^T B) L^-1, a triangular solve with naux right-hand sides (2.5 GFLOP on water16) instead of the in-place solve for c over nact * nvir right-hand sides (37.5 GFLOP); B is no longer overwritten (own analysis of step 5)
+references: docs/theory.md (Gamma, c and gamma); cuBLAS documentation (cublasDtrsm)
+RESULT water8_def2svp_b2plyp total_ms=57.542 pair_loop_ms=26.563 int3c_ms=4.940 deriv3c_ms=15.909 max_err=2.47e-13 PASS
+RESULT water16_def2svp_b2plyp total_ms=599.452 pair_loop_ms=459.587 int3c_ms=16.586 deriv3c_ms=40.957 max_err=7.13e-13 PASS
+v8 in the same job (gpu2, SM clock 1380 MHz during the runs, no throttle reason): water16 total 608.396 -> 599.452 ms (1.015x), step 5 31.695 -> 23.756 ms (7.9 ms for the 35 GFLOP saved); water8 57.241 -> 57.542 ms (noise; step 5 2.920 -> 2.618 ms); max_err 7.10e-13 -> 7.13e-13: the different rounding order in the raw auxiliary basis does not show in the checked outputs; compute-sanitizer memcheck (leak check) and initcheck clean; all five systems PASS; kept (small, but it removes work)
