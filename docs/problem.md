@@ -72,7 +72,10 @@ for each auxiliary batch:
 specification; `src/dh_gpu.cu` runs the same steps with cuBLAS, cuSOLVER and
 the kernels in `src/int2c.cu`, `src/int3c.cu` and `src/pt2.cu`. Both process
 the auxiliary functions in batches so that `A` fits in memory; the results do
-not depend on the batch size (`--batch-mb`).
+not depend on the batch size (`--batch-mb`). `dh_gpu` runs the gradient pass
+in reverse batch order and starts with the integrals of the last B-pass batch,
+which are still on the GPU, so with one batch it skips step 6 and the first
+product of step 7.
 
 The three-center integral `(mu nu|P)` is the Coulomb interaction between the
 product of two orbital basis functions and one auxiliary function, and its
