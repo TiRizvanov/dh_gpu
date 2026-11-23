@@ -5,9 +5,7 @@
 // deriv3c is the kernel to optimize (docs/problem.md).
 //
 // Mapping: one thread per (orbital shell pair, auxiliary shell) task, one
-// launch per class (l_i, l_j, l_P), one warp per block; deriv3c takes the
-// auxiliary shells one primitive at a time (launch_deriv3c). The class launches run
-// concurrently on the class streams (dh_gpu.h). The auxiliary shells
+// launch per class (l_i, l_j, l_P), one warp per block. The auxiliary shells
 // of angular momentum l_P in the batch are cut into segments of seg
 // consecutive shells (32, or 16 or 8 when the batch has few of them, as for
 // the 16 f shells of water16), and a warp takes 32 / seg shell pairs times one
@@ -17,6 +15,9 @@
 // primitive count, so the pairs of one warp have loops of similar length.
 // Consecutive auxiliary shells have consecutive functions, and P is the
 // fastest index of A3, so the writes of a segment fall into a few cache lines.
+// deriv3c takes the auxiliary shells one primitive at a time
+// (launch_deriv3c), and the class launches run concurrently on the class
+// streams (dh_gpu.h).
 
 #include <algorithm>
 
