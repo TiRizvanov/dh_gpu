@@ -88,9 +88,9 @@ struct DeviceData {
 
     // Workspace of one auxiliary batch of np <= max_batch functions.
     double *d_A3;  // nao x nao x np: (mu nu|P), later Gamma^P_mu nu
-    double *d_T1;  // nao x nvir x np: (mu a|P)
+    double *d_Ho;  // nocc x nao x np: (o nu|P); its active rows are (i nu|P)
     double *d_Rb;  // nocc x nvir x np: (oa|P)
-    double *d_H;   // nao x nact x np: (mu i|P)
+    double *d_H;   // nao x nact x np: (mu i|P), the active rows of Ho in [mu][i][p] order
     double *d_Gb;  // nact x nvir x np: Gamma^P_ia of the batch
     double *d_GbT; // nvir x nact x np: the same, [a][i][p]
     double *d_G2;  // nact x nao x np: sum_a C_nu,a Gamma^P_ia
