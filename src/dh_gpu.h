@@ -170,10 +170,12 @@ __device__ inline double block_sum(double v)
 // int2c.cu
 void metric_gpu(const DeviceData &gpu);   // d_metric = (P|Q)
 void deriv2c_gpu(const DeviceData &gpu);  // d_grad += -2 sum gamma_PQ d(P|Q)
+size_t int2c_local_bytes();               // largest stack frame per thread of its kernels
 
 // int3c.cu: d_A3 = (mu nu|P) of a batch; d_grad += 4 sum Gamma^P_mu nu d(mu nu|P), Gamma^P_mu nu in d_A3.
 void int3c_batch_gpu(const DeviceData &gpu, const AuxBatch &batch);
 void deriv3c_batch_gpu(const DeviceData &gpu, const AuxBatch &batch);
+size_t int3c_local_bytes();  // largest stack frame per thread of its kernels
 
 // pt2.cu
 void amplitudes_gpu(const DeviceData &gpu, double e_i);  // d_amp*, d_energy from d_V

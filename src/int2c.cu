@@ -140,3 +140,24 @@ void deriv2c_gpu(const DeviceData &gpu)
     deriv2c_row<1>(gpu, launch);
     deriv2c_row<0>(gpu, launch);
 }
+
+template <int LC, int LD>
+static size_t pair_local_bytes()
+{
+    cudaFuncAttributes metric, derivatives;
+    CUDA_CHECK(cudaFuncGetAttributes(&metric, metric_kernel<LC, LD>));
+    CUDA_CHECK(cudaFuncGetAttributes(&derivatives, deriv2c_kernel<LC, LD>));
+    return std::max(metric.localSizeBytes, derivatives.localSizeBytes);
+}
+
+template <int LC>
+static size_t row_local_bytes()
+{
+    return std::max({pair_local_bytes<LC, 0>(), pair_local_bytes<LC, 1>(), pair_local_bytes<LC, 2>(),
+                     pair_local_bytes<LC, 3>()});
+}
+
+size_t int2c_local_bytes()
+{
+    return std::max({row_local_bytes<0>(), row_local_bytes<1>(), row_local_bytes<2>(), row_local_bytes<3>()});
+}

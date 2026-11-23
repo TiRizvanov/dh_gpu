@@ -235,3 +235,25 @@ void deriv3c_batch_gpu(const DeviceData &gpu, const AuxBatch &batch)
     deriv3c_aux_class<1>(gpu, batch, launch);
     deriv3c_aux_class<0>(gpu, batch, launch);
 }
+
+template <int LA, int LB, int LC>
+static size_t class_local_bytes()
+{
+    cudaFuncAttributes integrals, derivatives;
+    CUDA_CHECK(cudaFuncGetAttributes(&integrals, int3c_kernel<LA, LB, LC>));
+    CUDA_CHECK(cudaFuncGetAttributes(&derivatives, deriv3c_kernel<LA, LB, LC>));
+    return std::max(integrals.localSizeBytes, derivatives.localSizeBytes);
+}
+
+template <int LC>
+static size_t aux_class_local_bytes()
+{
+    return std::max({class_local_bytes<2, 2, LC>(), class_local_bytes<2, 1, LC>(), class_local_bytes<2, 0, LC>(),
+                     class_local_bytes<1, 1, LC>(), class_local_bytes<1, 0, LC>(), class_local_bytes<0, 0, LC>()});
+}
+
+size_t int3c_local_bytes()
+{
+    return std::max({aux_class_local_bytes<3>(), aux_class_local_bytes<2>(), aux_class_local_bytes<1>(),
+                     aux_class_local_bytes<0>()});
+}
