@@ -126,3 +126,19 @@ RESULT water24_def2svp_b2plyp total_ms=3827.387 pair_loop_ms=3344.901 int3c_ms=4
 RESULT water32_def2svp_b2plyp total_ms=15062.063 pair_loop_ms=13703.132 int3c_ms=87.356 deriv3c_ms=149.468 max_err=1.64e-12 PASS
 RESULT water48_def2svp_b2plyp total_ms=109818.375 pair_loop_ms=103649.438 int3c_ms=495.856 deriv3c_ms=445.625 max_err=1.18e-11 PASS
 final against v1: water4 154.380 -> 14.402 ms (10.7x), water8 224.025 -> 50.465 ms (4.4x), water16 1037.411 -> 584.018 ms (1.78x, summary entry), water24 4957.711 -> 3827.387 ms (1.30x), water32 18285.301 -> 15062.063 ms (1.21x; v1 needs --batch-mb 8000, with its own planner it stops with out of memory, see the fix entry); the pair loop, whose products v1 already ran near peak, is 21, 52, 77, 87, 91 and 94 percent of the final time from water4 to water48, so the gain over v1 shrinks with size; water48 uses 7 batches of up to 630 functions next to 18 GB of persistent arrays; CPU on the same node: dh_cpu (final headers) 337273.526 ms on water24 and 1378150.220 ms on water32 (88x and 91x the final build), NumPy reference 231121.5 and 808397.7 ms (60x and 54x), PySCF DF-MP2 energy alone 9646.0 and 29553.8 ms (2.5x and 2.0x); water48 was not run on the CPU (about 3 hours for dh_cpu by the N^5 scaling of the pair loop); water64 needs about 43 GB of persistent arrays and does not fit a 32 GB V100 without docs/optimization_ideas.md idea 9
+
+validation A1, commit 3cae6b8 (the final FP64 code with the --save directory fix)
+end to end: dh_gpu --save, then tools/finish_gradient.py (PySCF 2.14.0 on the CPU, 80 threads) adds the Z-vector, the relaxed and energy-weighted densities, the Fock-derivative and SCF terms and compares the complete double-hybrid gradient with ref_grad_total.bin (tools/dh_reference.py, exported with --full)
+references: README.md "The complete gradient"; docs/theory.md "Validation" (the reference against finite differences)
+RESULT water4_def2svp_b2plyp total_ms=16.123 pair_loop_ms=3.280 int3c_ms=2.896 deriv3c_ms=5.688 max_err=6.48e-14 PASS
+RESULT water16_def2svp_b2plyp total_ms=578.100 pair_loop_ms=445.381 int3c_ms=16.129 deriv3c_ms=35.006 max_err=5.52e-13 PASS
+max |gradient - ref_grad_total| = 2.73e-14 hartree/bohr on water4 and 1.42e-13 on water16 (E = -305.1623732884 and -1220.6410284655 Ha); finish_gradient.py took 17.4 and 405.7 s on the CPU (job 7294, gpu2); the first attempt (job 7292) stopped because save_results created only the last directory level, so --save out/<system> failed without out/ (the README example as well), fixed in 3cae6b8
+
+validation A2, final FP64 build 750bfda on two new systems (data exported with --full in 953d8a1 and 3a17f0e)
+caffeine_def2svp_b2plyp (C8H10N4O2, PubChem CID 2519 conformer, nao 260, naux 920, aux shells up to f) and water8_ccpvdz_b2plyp (cc-pVDZ / cc-pVDZ-RI, general contractions split into one contraction per shell by tools/export_system.py), with the default batch and with --batch-mb 0.05 (284 and 240 batches of up to 10 functions)
+references: tools/systems.py, tools/molecules/caffeine.xyz; PubChem CID 2519 3D conformer
+RESULT caffeine_def2svp_b2plyp total_ms=123.914 pair_loop_ms=66.169 int3c_ms=11.370 deriv3c_ms=24.131 max_err=9.57e-13 PASS
+RESULT caffeine_def2svp_b2plyp total_ms=810.683 pair_loop_ms=64.229 int3c_ms=279.795 deriv3c_ms=297.885 max_err=9.76e-13 PASS   (284 batches)
+RESULT water8_ccpvdz_b2plyp total_ms=48.399 pair_loop_ms=27.293 int3c_ms=3.099 deriv3c_ms=8.217 max_err=3.47e-14 PASS
+RESULT water8_ccpvdz_b2plyp total_ms=528.485 pair_loop_ms=42.099 int3c_ms=173.701 deriv3c_ms=205.084 max_err=3.48e-14 PASS   (240 batches)
+both pass at --tol 1e-8 with one batch and with many (job 7296, gpu2); the exports' PySCF DF-MP2 cross-checks agree to 3.1e-15 and 1.3e-15
