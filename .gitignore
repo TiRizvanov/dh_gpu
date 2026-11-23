@@ -9,3 +9,5 @@ make.out
 reports/
 out/
 bench/
+# Scaling systems from water24 up: exported with tools/export_system.py, too large for the repository
+data/water[2-9][0-9]_*/
