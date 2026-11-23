@@ -142,3 +142,26 @@ RESULT caffeine_def2svp_b2plyp total_ms=810.683 pair_loop_ms=64.229 int3c_ms=279
 RESULT water8_ccpvdz_b2plyp total_ms=48.399 pair_loop_ms=27.293 int3c_ms=3.099 deriv3c_ms=8.217 max_err=3.47e-14 PASS
 RESULT water8_ccpvdz_b2plyp total_ms=528.485 pair_loop_ms=42.099 int3c_ms=173.701 deriv3c_ms=205.084 max_err=3.48e-14 PASS   (240 batches)
 both pass at --tol 1e-8 with one batch and with many (job 7296, gpu2); the exports' PySCF DF-MP2 cross-checks agree to 3.1e-15 and 1.3e-15
+
+validation A3, commit 39f7301 (make dh_cpu_blas; the timed binary was built at ff402bd, the same CPU code)
+a BLAS build of the CPU reference: cblas_dgemm, cblas_dtrsm and LAPACKE_dpotrf in place of the loops of linalg_cpu.cpp, MKL from pip (mkl-devel, libmkl_rt, MKL_THREADING_LAYER=GNU); the integral and amplitude loops stay OpenMP; dh_cpu keeps the loops as the reference
+references: Intel oneMKL CBLAS and LAPACKE interfaces; src/linalg_cpu.cpp
+RESULT water16_def2svp_b2plyp total_ms=12504.407 pair_loop_ms=5284.544 int3c_ms=2034.033 deriv3c_ms=712.237 max_err=5.77e-13 PASS
+RESULT water24_def2svp_b2plyp total_ms=39862.698 pair_loop_ms=24102.372 int3c_ms=5529.831 deriv3c_ms=2061.381 max_err=1.37e-12 PASS
+RESULT water32_def2svp_b2plyp total_ms=110502.026 pair_loop_ms=75696.884 int3c_ms=11011.725 deriv3c_ms=3877.204 max_err=1.81e-12 PASS
+gpu2 (jobs 7297, 7298, 7303), 40 threads: the 40 physical cores beat 80 hardware threads (water16 12504.407 vs 14363.917 ms, water24 39862.698 vs 56594.660, water32 110502.026 vs 160743.914), so 40 is the baseline; the BLAS build is 3.9x, 8.5x and 12.5x faster than the loop build (49350.054, 337273.526, 1378150.220 ms); the final FP64 GPU build (584.018, 3827.387, 15062.063 ms) is 21.4x, 10.4x and 7.3x faster than the BLAS build and 84.5x, 88x and 91x faster than the loop build; on water16 the BLAS build spends 42 percent in the pair loop and 22 percent in the integral loops shared with dh_cpu
+
+validation A4, tools/pyscf_baseline.py --gpu4pyscf (ff402bd), GPU4PySCF 1.9.2 (PySCF 2.15.1, CuPy 14.2.0) in its own venv on the same V100 (gpu2)
+GPU4PySCF's DF-MP2 energy in FP64 with the same orbitals and RI basis, the DF-MP2 driver alone (gpu4pyscf.mp.dfmp2.kernel) after one warm-up run, best of 3
+references: github.com/pyscf/gpu4pyscf gpu4pyscf/mp/dfmp2.py (docs/gpu4pyscf_port.md)
+water16: 923.0 ms with the default j3c_backend 'bdiv', 939.4 ms with 'vhfopt'; water32: 'bdiv' stops with cudaErrorMemoryAllocation on the 32 GB V100, 'vhfopt' 5558.4 ms; E_os + E_ss -3.9362678886 and -7.8993926948, as PySCF's DF-MP2; dh_gpu computes all gradient intermediates in 584.018 and 15062.063 ms on the same node: 1.58x faster than GPU4PySCF's energy on water16, 2.7x slower on water32, where the pair loop dominates and GPU4PySCF forms only the pair energies with the i >= j symmetry (no Tt, Gh, P_occ, P_vir: about a quarter of dh_gpu's pair-loop products)
+
+validation A5, the final FP64 code (3cae6b8) built on BU SCC with CUDA 12.8 for sm_80 and sm_90 (make ARCH="-gencode arch=compute_80,code=sm_80 -gencode arch=compute_90,code=sm_90", no code change), median of 3
+references: SCC qgpus; CUDA 12.8; cuBLAS DGEMM on sm_80 and sm_90 (FP64 tensor cores)
+RESULT water16_def2svp_b2plyp total_ms=98.324 pair_loop_ms=60.897 int3c_ms=4.386 deriv3c_ms=15.440 max_err=5.54e-13 PASS   (H200 NVL)
+RESULT water32_def2svp_b2plyp total_ms=2067.980 pair_loop_ms=1824.615 int3c_ms=19.101 deriv3c_ms=54.209 max_err=1.68e-12 PASS   (H200 NVL)
+RESULT water48_def2svp_b2plyp total_ms=15680.538 pair_loop_ms=14736.854 int3c_ms=54.104 deriv3c_ms=132.746 max_err=1.18e-11 PASS   (H200 NVL)
+RESULT water16_def2svp_b2plyp total_ms=275.859 pair_loop_ms=207.104 int3c_ms=8.363 deriv3c_ms=22.815 max_err=5.54e-13 PASS   (A100 80GB PCIe)
+RESULT water32_def2svp_b2plyp total_ms=5691.549 pair_loop_ms=5159.941 int3c_ms=38.895 deriv3c_ms=80.212 max_err=1.68e-12 PASS   (A100 80GB PCIe)
+RESULT water48_def2svp_b2plyp total_ms=43649.621 pair_loop_ms=41275.035 int3c_ms=150.871 deriv3c_ms=217.565 max_err=1.18e-11 PASS   (A100 80GB PCIe)
+against the V100 (gpu2: 584.018, 15062.063, 109818.375 ms): H200 5.9x, 7.3x and 7.0x, A100 2.1x, 2.6x and 2.5x, following the FP64 matrix-product rate of the pair loop (water32 pair loop 13712.8 ms on the V100, 5159.9 on the A100, 1824.6 on the H200); water48 fits in one batch on the 143 GB H200 (109 GB of arrays) and in two on the A100; the small systems pass with one batch and with many on both (SCC jobs 8890194, 8892036); water64 was not run: its export is still running on the cluster
