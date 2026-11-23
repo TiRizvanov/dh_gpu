@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 #include <cublas_v2.h>
 #include <cusolverDn.h>
@@ -66,6 +67,11 @@ struct DeviceData {
     PrimPair *d_prims;
     double *d_hermite_E;
     Shell *d_aux_shells;
+    // The auxiliary shells cut into one-primitive shells with the same functions and center, in
+    // the same order: shell s gives aux_prim_first[s] .. aux_prim_first[s + 1] - 1. deriv3c
+    // differentiates against them, a lane each.
+    Shell *d_aux_prim_shells;
+    std::vector<int> aux_prim_first;
     double *d_aux_exponents;
     double *d_aux_coefficients;
     double *d_mo_coeff;   // nao x nmo
