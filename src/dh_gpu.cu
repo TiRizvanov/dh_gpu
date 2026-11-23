@@ -16,6 +16,15 @@
 // Memory kept free for cuBLAS and cuSOLVER workspaces and the CUDA context.
 constexpr size_t RESERVED_BYTES = 512ull << 20;
 
+// Local memory of the integral kernels: the driver allocates the largest
+// stack frame for every thread the device can hold, at the first launch that
+// needs it (about 0.8 GB on a V100 for a 4.8 KB frame).
+static size_t kernel_local_bytes(const cudaDeviceProp &prop)
+{
+    return std::max(int2c_local_bytes(), int3c_local_bytes()) * prop.multiProcessorCount *
+           prop.maxThreadsPerMultiProcessor;
+}
+
 template <typename T>
 static T *to_device(const std::vector<T> &h_values)
 {
@@ -51,14 +60,14 @@ static size_t batch_bytes_per_function(const System &sys)
 }
 
 // Largest batch: --batch-mb if given (MB of (mu nu|P)), otherwise what fits
-// in the free device memory next to the persistent arrays.
-static int max_batch_functions(const System &sys, const Options &opt)
+// in the free device memory next to the persistent arrays and the reserve.
+static int max_batch_functions(const System &sys, const Options &opt, size_t reserved_bytes)
 {
     if (opt.batch_mb > 0)
         return std::max(1, (int)(opt.batch_mb * 1e6 / (8.0 * sys.nao * sys.nao)));
     size_t free_bytes = 0, total_bytes = 0;
     CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
-    const size_t needed = persistent_bytes(sys) + RESERVED_BYTES;
+    const size_t needed = persistent_bytes(sys) + reserved_bytes;
     if (free_bytes <= needed) {
         fprintf(stderr, "Error: %zu MB of device memory free, the persistent arrays alone need %zu MB\n",
                 free_bytes >> 20, needed >> 20);
@@ -416,7 +425,8 @@ int main(int argc, char **argv)
     printf("device %s (sm_%d%d), %.1f GB\n", prop.name, prop.major, prop.minor, prop.totalGlobalMem / 1e9);
 
     const auto upload_start = std::chrono::steady_clock::now();
-    std::vector<AuxBatch> batches = plan_aux_batches(sys, max_batch_functions(sys, opt));
+    const size_t reserved_bytes = RESERVED_BYTES + kernel_local_bytes(prop);
+    std::vector<AuxBatch> batches = plan_aux_batches(sys, max_batch_functions(sys, opt, reserved_bytes));
     int max_batch = 0;
     for (const AuxBatch &batch : batches)
         max_batch = std::max(max_batch, batch.p1 - batch.p0);
@@ -424,10 +434,10 @@ int main(int argc, char **argv)
     const double setup_ms =
         pair_data_ms +
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - upload_start).count();
-    printf("setup (pair data %.1f ms, upload, allocate, handles): %.1f ms; device arrays %.2f GB, "
-           "%zu auxiliary batch%s of up to %d functions\n",
+    printf("setup (pair data %.1f ms, upload, allocate, handles): %.1f ms; device arrays %.2f GB "
+           "(%.2f GB kept free), %zu auxiliary batch%s of up to %d functions\n",
            pair_data_ms, setup_ms, (persistent_bytes(sys) + max_batch * batch_bytes_per_function(sys)) / 1e9,
-           batches.size(), batches.size() == 1 ? "" : "es", max_batch);
+           reserved_bytes / 1e9, batches.size(), batches.size() == 1 ? "" : "es", max_batch);
 
     Results res;
     std::vector<StepTimes> runs;
