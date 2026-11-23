@@ -133,13 +133,14 @@ into column-major cuBLAS calls.
 | water16_def2svp_b2plyp | 400 | 1,360 | 80 (16) | 320 | main benchmark |
 | water24_def2svp_b2plyp | 600 | 2,040 | 120 (24) | 480 | scaling |
 | water32_def2svp_b2plyp | 800 | 2,720 | 160 (32) | 640 | scaling, several auxiliary batches |
+| water48_def2svp_b2plyp | 1,200 | 4,080 | 240 (48) | 960 | scaling, 7 auxiliary batches on a 32 GB V100 |
 
 The first five are in the repository and were exported with `--full`, so
 they also carry the complete gradient. The scaling systems from water24 up are
 not in the repository (13 MB for water32); export them into `data/` with
 `tools/export_system.py` (without `--full`: the reference intermediates only,
 enough for `dh_gpu` and `dh_cpu`; water32 takes 20 minutes on a node
-with 40 threads). Files in `data/<system>/`, written by `tools/export_system.py`:
+with 40 threads, water48 72 minutes with 80). Files in `data/<system>/`, written by `tools/export_system.py`:
 
 ```
 system.txt       sizes, method, energies, atoms ("key value" lines)
