@@ -114,7 +114,7 @@ def export(name, out_dir, full):
     pt = dfmp2.DFMP2(mf, frozen=nfrozen)
     pt.with_df.auxbasis = BASIS_TAGS[basis_tag][1]
     pt.verbose = 0
-    pt.kernel()
+    pt.kernel(with_t2=False)  # the energy only: the amplitudes would not fit in memory for large systems
     pyscf_check = abs(inter["e_os"] + inter["e_ss"] - pt.e_corr)
 
     path = os.path.join(out_dir, name)

@@ -55,7 +55,7 @@ def main():
         pt = dfmp2.DFMP2(mf, frozen=nfrozen)
         pt.with_df.auxbasis = auxbasis
         pt.verbose = 0
-        pt.kernel()
+        pt.kernel(with_t2=False)
         return pt.e_corr
 
     def run_reference():
