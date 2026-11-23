@@ -71,3 +71,10 @@ references: docs/theory.md (Gamma, c and gamma); cuBLAS documentation (cublasDtr
 RESULT water8_def2svp_b2plyp total_ms=57.542 pair_loop_ms=26.563 int3c_ms=4.940 deriv3c_ms=15.909 max_err=2.47e-13 PASS
 RESULT water16_def2svp_b2plyp total_ms=599.452 pair_loop_ms=459.587 int3c_ms=16.586 deriv3c_ms=40.957 max_err=7.13e-13 PASS
 v8 in the same job (gpu2, SM clock 1380 MHz during the runs, no throttle reason): water16 total 608.396 -> 599.452 ms (1.015x), step 5 31.695 -> 23.756 ms (7.9 ms for the 35 GFLOP saved); water8 57.241 -> 57.542 ms (noise; step 5 2.920 -> 2.618 ms); max_err 7.10e-13 -> 7.13e-13: the different rounding order in the raw auxiliary basis does not show in the checked outputs; compute-sanitizer memcheck (leak check) and initcheck clean; all five systems PASS; kept (small, but it removes work)
+
+commit c30a106
+v10: amplitudes_kernel with one 32 x 32 tile of (a, b) for one j per block of 256 threads, the transposed tile V[b][j][a] read along a into shared memory (padded against bank conflicts), so every global read and write is coalesced; v9 read V[b][j][a] with neighboring threads nact * nvir doubles apart; check_gpu.sbatch now also runs compute-sanitizer racecheck (docs/optimization_ideas.md, idea 7)
+references: docs/optimization_ideas.md idea 7; CUDA C++ Best Practices Guide, coalesced access to global memory and shared memory (the matrix transpose example)
+RESULT water8_def2svp_b2plyp total_ms=57.473 pair_loop_ms=26.167 int3c_ms=4.590 deriv3c_ms=16.459 max_err=2.52e-13 PASS
+RESULT water16_def2svp_b2plyp total_ms=588.021 pair_loop_ms=446.796 int3c_ms=16.028 deriv3c_ms=40.836 max_err=5.51e-13 PASS
+v9 in the same job (gpu2): water16 total 600.023 -> 588.021 ms (1.020x), pair loop 460.675 -> 446.796 ms; nsys: amplitudes_kernel 31.4 -> 15.8 ms for the 64 iterations (0.25 ms each, 105 MB read and 105 MB written: 840 GB/s); water8 57.120 -> 57.473 ms (noise); ptxas: 55 registers, 8704 bytes shared memory; max_err 7.10e-13 -> 5.51e-13 (the energy sums run in a different order); compute-sanitizer racecheck 0 hazards, memcheck (leak check) and initcheck clean; all five systems PASS; kept
