@@ -1,15 +1,17 @@
 """Test systems and methods shared by the export, reference and baseline scripts.
 
-A system name has the form water<N>_<basis>_<method>, for example
+A system name has the form <molecule>_<basis>_<method>, for example
 water16_def2svp_b2plyp. water<N> is N rigid water molecules on a cubic lattice
 with 3.1 Angstrom spacing, filled in x, y, z order with z fastest (the same
-clusters as the sgX project). The basis tag selects an orbital basis and its
+clusters as the sgX project); any other molecule is the geometry in
+tools/molecules/<molecule>.xyz (Angstrom). The basis tag selects an orbital basis and its
 RI auxiliary basis; the method tag selects the reference (RHF or RKS with the
 hybrid part of a double hybrid) and the two PT2 scaling factors.
 """
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 from pyscf import df, gto
@@ -65,14 +67,30 @@ def water_cluster(n):
     return atoms
 
 
+MOLECULES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "molecules")
+
+
+def molecule_atoms(molecule):
+    """Atoms in Angstrom: a water cluster for water<N>, else tools/molecules/<molecule>.xyz."""
+    if molecule.startswith("water") and molecule[5:].isdigit():
+        return water_cluster(int(molecule[5:]))
+    with open(os.path.join(MOLECULES, molecule + ".xyz")) as f:
+        lines = f.read().splitlines()
+    return [(sym, (float(x), float(y), float(z)))
+            for sym, x, y, z in (line.split() for line in lines[2:2 + int(lines[0])])]
+
+
 def parse_name(name):
-    """'water16_def2svp_b2plyp' -> (16, 'def2svp', 'b2plyp')."""
+    """'water16_def2svp_b2plyp' -> ('water16', 'def2svp', 'b2plyp')."""
     parts = name.split("_")
-    if (len(parts) != 3 or not parts[0].startswith("water") or not parts[0][5:].isdigit()
-            or parts[1] not in BASIS_TAGS or parts[2] not in METHODS):
-        raise ValueError(f"unknown system '{name}': expected water<N>_<basis>_<method>, "
-                         f"basis one of {sorted(BASIS_TAGS)}, method one of {sorted(METHODS)}")
-    return int(parts[0][5:]), parts[1], parts[2]
+    is_molecule = len(parts) == 3 and (
+        (parts[0].startswith("water") and parts[0][5:].isdigit())
+        or os.path.exists(os.path.join(MOLECULES, parts[0] + ".xyz")))
+    if not is_molecule or parts[1] not in BASIS_TAGS or parts[2] not in METHODS:
+        raise ValueError(f"unknown system '{name}': expected <molecule>_<basis>_<method>, molecule water<N> "
+                         f"or a file in {MOLECULES}, basis one of {sorted(BASIS_TAGS)}, "
+                         f"method one of {sorted(METHODS)}")
+    return parts[0], parts[1], parts[2]
 
 
 def build_molecule(name, atoms=None):
@@ -83,10 +101,10 @@ def build_molecule(name, atoms=None):
     molecule inherits cart from the molecule. atoms replaces the geometry
     (finite-difference checks); it is then in bohr.
     """
-    nwater, basis_tag, _ = parse_name(name)
+    molecule, basis_tag, _ = parse_name(name)
     basis, auxbasis = BASIS_TAGS[basis_tag]
     if atoms is None:
-        mol = gto.M(atom=water_cluster(nwater), basis=basis, cart=True, unit="Angstrom", verbose=0)
+        mol = gto.M(atom=molecule_atoms(molecule), basis=basis, cart=True, unit="Angstrom", verbose=0)
     else:
         mol = gto.M(atom=atoms, basis=basis, cart=True, unit="Bohr", verbose=0)
     auxmol = df.addons.make_auxmol(mol, auxbasis)

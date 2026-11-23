@@ -13,9 +13,10 @@ struct Options {
     double tolerance;      // largest allowed error of any checked result
     double batch_mb;       // auxiliary batch size in MB of 3-index integrals; 0 = automatic
     std::string save_dir;  // write the results there (tools/finish_gradient.py); empty = no
+    bool mixed;            // dh_gpu only: the V and Gh products of the pair loop in FP32
 };
 
-// <program> <system dir> [--repeat N] [--tol X] [--batch-mb M] [--save DIR]
+// <program> <system dir> [--repeat N] [--tol X] [--batch-mb M] [--save DIR] [--mixed]
 Options parse_options(int argc, char **argv, int default_repeats);
 
 // The parts of one PT2 build (docs/problem.md), in milliseconds.

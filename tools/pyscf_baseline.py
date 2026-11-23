@@ -13,6 +13,9 @@ Both timings use the orbitals in data/<name>/ (no SCF is timed):
 PySCF itself has no DF-MP2 gradient, so 'reference' is the CPU baseline for
 the full set of intermediates. PySCF's Linux build is multithreaded; report
 CPU numbers from a Linux node.
+
+With --gpu4pyscf it times GPU4PySCF's DF-MP2 energy (FP64) on the GPU instead,
+after one warm-up run (needs gpu4pyscf, e.g. pip install gpu4pyscf-cuda12x).
 """
 
 import argparse
@@ -43,6 +46,7 @@ def main():
     parser.add_argument("name", help="system name, e.g. water16_def2svp_b2plyp")
     parser.add_argument("--data", default="data", help="data directory (default: data)")
     parser.add_argument("--repeat", type=int, default=1, help="timed repetitions, best is reported (default: 1)")
+    parser.add_argument("--gpu4pyscf", action="store_true", help="time GPU4PySCF's DF-MP2 energy instead")
     args = parser.parse_args()
 
     mol, auxmol = build_molecule(args.name)
@@ -63,6 +67,25 @@ def main():
 
     print(f"{args.name}: nao {mol.nao}, naux {auxmol.nao}, PySCF {pyscf.__version__}, "
           f"{lib.num_threads()} threads, best of {args.repeat}")
+    if args.gpu4pyscf:
+        import cupy
+        import gpu4pyscf
+        from gpu4pyscf.mp import dfmp2 as gpu_dfmp2
+
+        pt = gpu_dfmp2.DFMP2(mf, frozen=nfrozen, auxbasis=auxbasis)
+
+        def run_gpu4pyscf():
+            # The DF-MP2 driver alone: DFMP2.kernel would first recompute the SCF energy.
+            e_corr = gpu_dfmp2.kernel(pt, mo_energy=pt.mo_energy, mo_coeff=pt.mo_coeff, mo_occ=pt.mo_occ,
+                                      with_t2=False, fp_type="FP64")[0]
+            cupy.cuda.Device().synchronize()
+            return float(e_corr)
+
+        run_gpu4pyscf()  # warm-up: CUDA context and kernel loading
+        seconds, e_corr = best_time(run_gpu4pyscf, args.repeat)
+        print(f"  gpu4pyscf_dfmp2 {seconds * 1000:9.1f} ms   E_os + E_ss {e_corr:.10f} "
+              f"(GPU4PySCF {gpu4pyscf.__version__})")
+        return
     seconds, e_corr = best_time(run_pyscf, args.repeat)
     print(f"  pyscf_dfmp2  {seconds * 1000:12.1f} ms   E_os + E_ss {e_corr:.10f}")
     seconds, inter = best_time(run_reference, args.repeat)

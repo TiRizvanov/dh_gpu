@@ -84,6 +84,11 @@ in MB of three-index integrals; by default `dh_gpu` uses what fits in the
 free device memory and `dh_cpu` 512 MB) and `--save DIR` (write the results
 for `tools/finish_gradient.py`). Every build is checked outside the timed
 region; the drivers stop at the first FAIL and return a non-zero exit code.
+`dh_gpu --mixed` (opt-in) forms the `V` and `Gh` products of the pair loop in
+FP32 and everything else in FP64; it misses the `1e-8` check by design, so run
+it with an explicit `--tol` (on water16 the outputs move by up to 6e-7, the
+complete gradient by 3e-9 hartree/bohr, 7e-9 on water32; log.txt "decision B"). FP64 is the
+default and unchanged.
 
 ## Layout
 
@@ -131,11 +136,13 @@ into column-major cuBLAS calls.
 | water4_def2svp_b2plyp | 100 | 340 | 20 (4) | 80 | profiling |
 | water8_def2svp_b2plyp | 200 | 680 | 40 (8) | 160 | profiling, scaling |
 | water16_def2svp_b2plyp | 400 | 1,360 | 80 (16) | 320 | main benchmark |
+| caffeine_def2svp_b2plyp | 260 | 920 | 51 (14) | 209 | not water: C, N, O, H (tools/molecules/caffeine.xyz) |
+| water8_ccpvdz_b2plyp | 200 | 768 | 40 (8) | 160 | cc-pVDZ / cc-pVDZ-RI, general contractions |
 | water24_def2svp_b2plyp | 600 | 2,040 | 120 (24) | 480 | scaling |
 | water32_def2svp_b2plyp | 800 | 2,720 | 160 (32) | 640 | scaling, several auxiliary batches |
 | water48_def2svp_b2plyp | 1,200 | 4,080 | 240 (48) | 960 | scaling, 7 auxiliary batches on a 32 GB V100 |
 
-The first five are in the repository and were exported with `--full`, so
+The first seven are in the repository and were exported with `--full`, so
 they also carry the complete gradient. The scaling systems from water24 up are
 not in the repository (13 MB for water32); export them into `data/` with
 `tools/export_system.py` (without `--full`: the reference intermediates only,
@@ -189,7 +196,9 @@ validation of the reference.
 ## CPU baselines
 
 - `OMP_NUM_THREADS=<n> ./dh_cpu data/<system>`: our C++ reference, plain
-  loops. Report numbers from a GPU node (`srun --gres=gpu:1
+  loops. `make dh_cpu_blas` builds the same program with BLAS and LAPACK for
+  the matrix products, solves and Cholesky factorization (see the Makefile for
+  MKL; with MKL set `MKL_THREADING_LAYER=GNU`). Report numbers from a GPU node (`srun --gres=gpu:1
   --cpus-per-task=<n> ...`), as in the sgX project.
 - `.venv/bin/python tools/pyscf_baseline.py <system>`: PySCF's DF-MP2 energy
   (PySCF has no DF-MP2 gradient) and the NumPy reference of everything

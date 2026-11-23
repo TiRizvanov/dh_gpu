@@ -71,7 +71,7 @@ class SavedResults(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="dh-save-") as scratch:
             driver = Path(scratch) / "dh_cpu"
             compile_cpu(["src/dh_cpu.cpp"], driver)
-            out = Path(scratch) / "out"
+            out = Path(scratch) / "out" / "water1"
             result = run([str(driver), SMALL, "--save", str(out)], ROOT)
             self.assertEqual(result.returncode, 0, result.stderr)
             energies = dict(line.split() for line in (out / "pt2_energy.txt").read_text().splitlines())

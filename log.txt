@@ -126,3 +126,51 @@ RESULT water24_def2svp_b2plyp total_ms=3827.387 pair_loop_ms=3344.901 int3c_ms=4
 RESULT water32_def2svp_b2plyp total_ms=15062.063 pair_loop_ms=13703.132 int3c_ms=87.356 deriv3c_ms=149.468 max_err=1.64e-12 PASS
 RESULT water48_def2svp_b2plyp total_ms=109818.375 pair_loop_ms=103649.438 int3c_ms=495.856 deriv3c_ms=445.625 max_err=1.18e-11 PASS
 final against v1: water4 154.380 -> 14.402 ms (10.7x), water8 224.025 -> 50.465 ms (4.4x), water16 1037.411 -> 584.018 ms (1.78x, summary entry), water24 4957.711 -> 3827.387 ms (1.30x), water32 18285.301 -> 15062.063 ms (1.21x; v1 needs --batch-mb 8000, with its own planner it stops with out of memory, see the fix entry); the pair loop, whose products v1 already ran near peak, is 21, 52, 77, 87, 91 and 94 percent of the final time from water4 to water48, so the gain over v1 shrinks with size; water48 uses 7 batches of up to 630 functions next to 18 GB of persistent arrays; CPU on the same node: dh_cpu (final headers) 337273.526 ms on water24 and 1378150.220 ms on water32 (88x and 91x the final build), NumPy reference 231121.5 and 808397.7 ms (60x and 54x), PySCF DF-MP2 energy alone 9646.0 and 29553.8 ms (2.5x and 2.0x); water48 was not run on the CPU (about 3 hours for dh_cpu by the N^5 scaling of the pair loop); water64 needs about 43 GB of persistent arrays and does not fit a 32 GB V100 without docs/optimization_ideas.md idea 9
+
+validation A1, commit 3cae6b8 (the final FP64 code with the --save directory fix)
+end to end: dh_gpu --save, then tools/finish_gradient.py (PySCF 2.14.0 on the CPU, 80 threads) adds the Z-vector, the relaxed and energy-weighted densities, the Fock-derivative and SCF terms and compares the complete double-hybrid gradient with ref_grad_total.bin (tools/dh_reference.py, exported with --full)
+references: README.md "The complete gradient"; docs/theory.md "Validation" (the reference against finite differences)
+RESULT water4_def2svp_b2plyp total_ms=16.123 pair_loop_ms=3.280 int3c_ms=2.896 deriv3c_ms=5.688 max_err=6.48e-14 PASS
+RESULT water16_def2svp_b2plyp total_ms=578.100 pair_loop_ms=445.381 int3c_ms=16.129 deriv3c_ms=35.006 max_err=5.52e-13 PASS
+max |gradient - ref_grad_total| = 2.73e-14 hartree/bohr on water4 and 1.42e-13 on water16 (E = -305.1623732884 and -1220.6410284655 Ha); finish_gradient.py took 17.4 and 405.7 s on the CPU (job 7294, gpu2); the first attempt (job 7292) stopped because save_results created only the last directory level, so --save out/<system> failed without out/ (the README example as well), fixed in 3cae6b8
+
+validation A2, final FP64 build 750bfda on two new systems (data exported with --full in 953d8a1 and 3a17f0e)
+caffeine_def2svp_b2plyp (C8H10N4O2, PubChem CID 2519 conformer, nao 260, naux 920, aux shells up to f) and water8_ccpvdz_b2plyp (cc-pVDZ / cc-pVDZ-RI, general contractions split into one contraction per shell by tools/export_system.py), with the default batch and with --batch-mb 0.05 (284 and 240 batches of up to 10 functions)
+references: tools/systems.py, tools/molecules/caffeine.xyz; PubChem CID 2519 3D conformer
+RESULT caffeine_def2svp_b2plyp total_ms=123.914 pair_loop_ms=66.169 int3c_ms=11.370 deriv3c_ms=24.131 max_err=9.57e-13 PASS
+RESULT caffeine_def2svp_b2plyp total_ms=810.683 pair_loop_ms=64.229 int3c_ms=279.795 deriv3c_ms=297.885 max_err=9.76e-13 PASS   (284 batches)
+RESULT water8_ccpvdz_b2plyp total_ms=48.399 pair_loop_ms=27.293 int3c_ms=3.099 deriv3c_ms=8.217 max_err=3.47e-14 PASS
+RESULT water8_ccpvdz_b2plyp total_ms=528.485 pair_loop_ms=42.099 int3c_ms=173.701 deriv3c_ms=205.084 max_err=3.48e-14 PASS   (240 batches)
+both pass at --tol 1e-8 with one batch and with many (job 7296, gpu2); the exports' PySCF DF-MP2 cross-checks agree to 3.1e-15 and 1.3e-15
+
+validation A3, commit 39f7301 (make dh_cpu_blas; the timed binary was built at ff402bd, the same CPU code)
+a BLAS build of the CPU reference: cblas_dgemm, cblas_dtrsm and LAPACKE_dpotrf in place of the loops of linalg_cpu.cpp, MKL from pip (mkl-devel, libmkl_rt, MKL_THREADING_LAYER=GNU); the integral and amplitude loops stay OpenMP; dh_cpu keeps the loops as the reference
+references: Intel oneMKL CBLAS and LAPACKE interfaces; src/linalg_cpu.cpp
+RESULT water16_def2svp_b2plyp total_ms=12504.407 pair_loop_ms=5284.544 int3c_ms=2034.033 deriv3c_ms=712.237 max_err=5.77e-13 PASS
+RESULT water24_def2svp_b2plyp total_ms=39862.698 pair_loop_ms=24102.372 int3c_ms=5529.831 deriv3c_ms=2061.381 max_err=1.37e-12 PASS
+RESULT water32_def2svp_b2plyp total_ms=110502.026 pair_loop_ms=75696.884 int3c_ms=11011.725 deriv3c_ms=3877.204 max_err=1.81e-12 PASS
+gpu2 (jobs 7297, 7298, 7303), 40 threads: the 40 physical cores beat 80 hardware threads (water16 12504.407 vs 14363.917 ms, water24 39862.698 vs 56594.660, water32 110502.026 vs 160743.914), so 40 is the baseline; the BLAS build is 3.9x, 8.5x and 12.5x faster than the loop build (49350.054, 337273.526, 1378150.220 ms); the final FP64 GPU build (584.018, 3827.387, 15062.063 ms) is 21.4x, 10.4x and 7.3x faster than the BLAS build and 84.5x, 88x and 91x faster than the loop build; on water16 the BLAS build spends 42 percent in the pair loop and 22 percent in the integral loops shared with dh_cpu
+
+validation A4, tools/pyscf_baseline.py --gpu4pyscf (ff402bd), GPU4PySCF 1.9.2 (PySCF 2.15.1, CuPy 14.2.0) in its own venv on the same V100 (gpu2)
+GPU4PySCF's DF-MP2 energy in FP64 with the same orbitals and RI basis, the DF-MP2 driver alone (gpu4pyscf.mp.dfmp2.kernel) after one warm-up run, best of 3
+references: github.com/pyscf/gpu4pyscf gpu4pyscf/mp/dfmp2.py (docs/gpu4pyscf_port.md)
+water16: 923.0 ms with the default j3c_backend 'bdiv', 939.4 ms with 'vhfopt'; water32: 'bdiv' stops with cudaErrorMemoryAllocation on the 32 GB V100, 'vhfopt' 5558.4 ms; E_os + E_ss -3.9362678886 and -7.8993926948, as PySCF's DF-MP2; dh_gpu computes all gradient intermediates in 584.018 and 15062.063 ms on the same node: 1.58x faster than GPU4PySCF's energy on water16, 2.7x slower on water32, where the pair loop dominates and GPU4PySCF forms only the pair energies with the i >= j symmetry (no Tt, Gh, P_occ, P_vir: about a quarter of dh_gpu's pair-loop products)
+
+validation A5, the final FP64 code (3cae6b8) built on BU SCC with CUDA 12.8 for sm_80 and sm_90 (make ARCH="-gencode arch=compute_80,code=sm_80 -gencode arch=compute_90,code=sm_90", no code change), median of 3
+references: SCC qgpus; CUDA 12.8; cuBLAS DGEMM on sm_80 and sm_90 (FP64 tensor cores)
+RESULT water16_def2svp_b2plyp total_ms=98.324 pair_loop_ms=60.897 int3c_ms=4.386 deriv3c_ms=15.440 max_err=5.54e-13 PASS   (H200 NVL)
+RESULT water32_def2svp_b2plyp total_ms=2067.980 pair_loop_ms=1824.615 int3c_ms=19.101 deriv3c_ms=54.209 max_err=1.68e-12 PASS   (H200 NVL)
+RESULT water48_def2svp_b2plyp total_ms=15680.538 pair_loop_ms=14736.854 int3c_ms=54.104 deriv3c_ms=132.746 max_err=1.18e-11 PASS   (H200 NVL)
+RESULT water16_def2svp_b2plyp total_ms=275.859 pair_loop_ms=207.104 int3c_ms=8.363 deriv3c_ms=22.815 max_err=5.54e-13 PASS   (A100 80GB PCIe)
+RESULT water32_def2svp_b2plyp total_ms=5691.549 pair_loop_ms=5159.941 int3c_ms=38.895 deriv3c_ms=80.212 max_err=1.68e-12 PASS   (A100 80GB PCIe)
+RESULT water48_def2svp_b2plyp total_ms=43649.621 pair_loop_ms=41275.035 int3c_ms=150.871 deriv3c_ms=217.565 max_err=1.18e-11 PASS   (A100 80GB PCIe)
+against the V100 (gpu2: 584.018, 15062.063, 109818.375 ms): H200 5.9x, 7.3x and 7.0x, A100 2.1x, 2.6x and 2.5x, following the FP64 matrix-product rate of the pair loop (water32 pair loop 13712.8 ms on the V100, 5159.9 on the A100, 1824.6 on the H200); water48 fits in one batch on the 143 GB H200 (109 GB of arrays) and in two on the A100; the small systems pass with one batch and with many on both (SCC jobs 8890194, 8892036); water64 was not run: its export is still running on the cluster
+
+decision B, commit b683d9c: opt-in mixed precision, dh_gpu --mixed
+the V = B_i B^T and Gh_i = Tt_i B products of the pair loop in FP32 (cublasSgemm on an FP32 copy of the active rows of B; the amplitude kernel reads FP32 V and writes FP64 t, Tt and an FP32 Tt), everything else in FP64, no correction step; FP64 stays the default and its --tol 1e-8 check is unchanged; --mixed runs need an explicit --tol (here 1e-3)
+references: Olivares-Amaya et al. 2010, J. Chem. Theory Comput., doi:10.1021/ct900543q (single precision in RI-MP2); cuBLAS documentation (cublasSgemm)
+RESULT water16_def2svp_b2plyp total_ms=432.292 pair_loop_ms=293.407 int3c_ms=16.203 deriv3c_ms=36.419 max_err=5.88e-07 PASS   (--mixed --tol 1e-3)
+RESULT water32_def2svp_b2plyp total_ms=9366.363 pair_loop_ms=7997.889 int3c_ms=90.072 deriv3c_ms=155.269 max_err=2.76e-06 PASS   (--mixed --tol 1e-3)
+the same binary with and without --mixed in one job (gpu2, job 7298): water8 50.931 -> 40.235 ms (1.27x), water16 584.387 -> 432.292 ms (1.35x), water32 15064.525 -> 9366.363 ms (1.61x), pair loop 1.65x, 1.53x, 1.71x; E_PT2 changes by +4.4e-9, +1.518e-7 and +7.579e-7 hartree; largest errors against the FP64 reference: water16 E_os 5.9e-7, P_occ/P_vir 3.3e-9, Y 1.4e-8, grad_ns 3.3e-9; water32 E_os 2.8e-6, P 9.0e-9, Y 5.9e-8, grad_ns 5.8e-9; complete double-hybrid gradient (dh_gpu --save, tools/finish_gradient.py --out): max |grad mixed - grad FP64| = 3.189e-9 hartree/bohr on water16 (max |grad| 1.35e-2; FP64 against ref_grad_total 1.38e-13) and 7.311e-9 on water32 (job 7303; finish_gradient.py 3941 and 3930 s); FP64 default after the change: check_gpu.sbatch PASS, every system in data/ PASS at 1e-8, compute-sanitizer memcheck, initcheck and racecheck clean, memcheck of --mixed clean; kept as an opt-in flag
+
+water64: the export (node gpu1, 80 threads, job 7295) stopped after about 5 hours with "SCF did not converge" (tools/dh_reference.py run_scf: 200 cycles, conv_tol 1e-11), so water64 was not run on the H200; its arrays would fit there (about 43 GB persistent)

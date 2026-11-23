@@ -82,13 +82,19 @@ struct DeviceData {
     double *d_B;       // nocc x nvir x naux: (oa|P), then B = L^-1 (oa|P)
     double *d_gamma3;  // nact x nvir x naux: Gh, then Gamma = L^-T Gh
     double *d_gamma2;  // naux x naux: gamma_PQ
-    double *d_V;       // nvir x nact x nvir: (ia|jb) of the current i, [a][j][b]
+    double *d_V;       // nvir x nact x nvir: (ia|jb) of the current i, [a][j][b] (FP64 only)
     double *d_amp;     // t,  [a][j][b]
     double *d_amp_t;   // Tt, [a][j][b]
     double *d_p_occ_a; // nvir x nact x nact: sum_i sum_b Tt[a][j][b] t[a][l][b], P_occ before the sum over a
     double *d_ones;    // nvir ones, the vector of that sum
     double *d_p_occ;   // nact x nact
     double *d_p_vir;   // nvir x nvir
+    // --mixed: the V and Gh products of the pair loop in FP32, everything else in FP64.
+    bool mixed;
+    float *d_B32;      // nact x nvir x naux: the active rows of B
+    float *d_V32;      // nvir x nact x nvir: (ia|jb) of the current i
+    float *d_amp_t32;  // Tt, [a][j][b]
+    float *d_gh32;     // nvir x naux: Gh of the current i
     double *d_X;       // nao x nact
     double *d_Z;       // nao x nvir
     double *d_y_occ;   // nmo x nact
@@ -130,6 +136,14 @@ inline void gemm_rm(cublasHandle_t handle, bool trans_a, bool trans_b, int m, in
                     const double *A, int lda, const double *B, int ldb, double beta, double *C, int ldc)
 {
     CUBLAS_CHECK(cublasDgemm(handle, trans_b ? CUBLAS_OP_T : CUBLAS_OP_N, trans_a ? CUBLAS_OP_T : CUBLAS_OP_N, n, m, k,
+                             &alpha, B, ldb, A, lda, &beta, C, ldc));
+}
+
+// The same in FP32 (--mixed).
+inline void gemm_rm(cublasHandle_t handle, bool trans_a, bool trans_b, int m, int n, int k, float alpha,
+                    const float *A, int lda, const float *B, int ldb, float beta, float *C, int ldc)
+{
+    CUBLAS_CHECK(cublasSgemm(handle, trans_b ? CUBLAS_OP_T : CUBLAS_OP_N, trans_a ? CUBLAS_OP_T : CUBLAS_OP_N, n, m, k,
                              &alpha, B, ldb, A, lda, &beta, C, ldc));
 }
 
@@ -178,5 +192,7 @@ void deriv3c_batch_gpu(const DeviceData &gpu, const AuxBatch &batch);
 size_t int3c_local_bytes();  // largest stack frame per thread of its kernels
 
 // pt2.cu
-void amplitudes_gpu(const DeviceData &gpu, double e_i);  // d_amp*, d_energy from d_V
+void amplitudes_gpu(const DeviceData &gpu, double e_i);  // d_amp*, d_energy from d_V (or d_V32)
+void convert_gpu(const double *d_in, size_t n, float *d_out);  // FP64 -> FP32
+void convert_gpu(const float *d_in, size_t n, double *d_out);  // FP32 -> FP64
 void swap_leading_axes_gpu(const double *d_in, int n0, int n1, int n2, double *d_out);  // [i0][i1][i2] -> [i1][i0][i2]

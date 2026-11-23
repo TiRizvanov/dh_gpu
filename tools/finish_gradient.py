@@ -52,6 +52,7 @@ def main():
     parser.add_argument("name", help="system name, e.g. water4_def2svp_b2plyp")
     parser.add_argument("results", help="directory written by dh_gpu --save or dh_cpu --save")
     parser.add_argument("--data", default="data", help="data directory (default: data)")
+    parser.add_argument("--out", help="also write the gradient there (natm x 3 raw float64)")
     args = parser.parse_args()
 
     data_dir = os.path.join(args.data, args.name)
@@ -78,6 +79,8 @@ def main():
     np.set_printoptions(precision=10, suppress=True)
     print(f"{args.name}: E = E_SCF + E_PT2 = {mf.e_tot:.10f} + {e_pt2:.10f} = {mf.e_tot + e_pt2:.10f} Ha")
     print(f"gradient (hartree/bohr)\n{grad}")
+    if args.out:
+        grad.astype("<f8").tofile(args.out)
     ref_path = os.path.join(data_dir, "ref_grad_total.bin")
     if os.path.exists(ref_path):
         err = np.abs(grad - read_bin(ref_path, grad.shape)).max()

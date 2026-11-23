@@ -5,6 +5,48 @@
 #include <cstdlib>
 #include <vector>
 
+#ifdef CPU_BLAS
+#ifdef USE_MKL
+#include <mkl.h>
+#else
+#include <cblas.h>
+#include <lapacke.h>
+#endif
+
+// dh_cpu_blas: the same operations as BLAS and LAPACK calls on the same row-major arrays.
+void gemm(bool trans_a, bool trans_b, int m, int n, int k, double alpha, const double *A, int lda, const double *B,
+          int ldb, double beta, double *C, int ldc)
+{
+    cblas_dgemm(CblasRowMajor, trans_a ? CblasTrans : CblasNoTrans, trans_b ? CblasTrans : CblasNoTrans, m, n, k,
+                alpha, A, lda, B, ldb, beta, C, ldc);
+}
+
+void cholesky_lower(int n, double *A)
+{
+    const int info = LAPACKE_dpotrf(LAPACK_ROW_MAJOR, 'L', n, A, n);
+    if (info != 0) {
+        fprintf(stderr, "Error: the auxiliary metric is not positive definite (LAPACK info %d)\n", info);
+        exit(EXIT_FAILURE);
+    }
+    for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j)
+            A[(size_t)i * n + j] = 0.0;
+}
+
+// x <- L^-1 x for every row x of X is X <- X L^-T.
+void solve_lower_rows(int n, const double *L, int nrows, double *X, int ldx)
+{
+    cblas_dtrsm(CblasRowMajor, CblasRight, CblasLower, CblasTrans, CblasNonUnit, nrows, n, 1.0, L, n, X, ldx);
+}
+
+// x <- L^-T x for every row x of X is X <- X L^-1.
+void solve_lower_transpose_rows(int n, const double *L, int nrows, double *X, int ldx)
+{
+    cblas_dtrsm(CblasRowMajor, CblasRight, CblasLower, CblasNoTrans, CblasNonUnit, nrows, n, 1.0, L, n, X, ldx);
+}
+
+#else
+
 void gemm(bool trans_a, bool trans_b, int m, int n, int k, double alpha, const double *A, int lda, const double *B,
           int ldb, double beta, double *C, int ldc)
 {
@@ -95,3 +137,5 @@ void solve_lower_transpose_rows(int n, const double *L, int nrows, double *X, in
         }
     }
 }
+
+#endif
