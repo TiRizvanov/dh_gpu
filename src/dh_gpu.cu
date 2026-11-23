@@ -300,7 +300,8 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
         // P_occ_a[a][j][l] += sum_b Tt[a][j][b] t[a][l][b], one product per a. A single product over
         // k = (a, b) has an nact x nact result, too few output tiles to fill the GPU (5x slower).
         gemm_rm_batched(cublas, false, true, nact, nact, nvir, 1.0, gpu.d_amp_t, nvir, (long long)nact * nvir,
-                        gpu.d_amp, nvir, (long long)nact * nvir, 1.0, gpu.d_p_occ_a, nact, (long long)nact * nact, nvir);
+                        gpu.d_amp, nvir, (long long)nact * nvir, 1.0, gpu.d_p_occ_a, nact, (long long)nact * nact,
+                        nvir);
     }
     // P_occ = -2 sum_a P_occ_a[a]: P_occ_a read column-major is (nact nact) x nvir.
     CUBLAS_CHECK(cublasDgemv(cublas, CUBLAS_OP_N, nact * nact, nvir, &minus_two, gpu.d_p_occ_a, nact * nact,

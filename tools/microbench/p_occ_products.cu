@@ -68,13 +68,12 @@ int main()
     float t0 = time_ms([&] { gemm_rm(hd, false, true, nact, nact, nvir * nvir, -2.0, amp_t, nvir * nvir, amp,
                                      nvir * nvir, 1.0, P, nact); }, 20);
     // Batched over a, one 64 x 64 x 320 product per a into W[a].
-    float t1 = time_ms([&] { gemm_rm_batched(hd, false, true, nact, nact, nvir, 1.0, amp_t, nvir, (long long)nact * nvir,
-                                             amp, nvir, (long long)nact * nvir, 1.0, W, nact, (long long)nact * nact,
-                                             nvir); }, 20);
+    const long long stride = (long long)nact * nvir;
+    float t1 = time_ms([&] { gemm_rm_batched(hd, false, true, nact, nact, nvir, 1.0, amp_t, nvir, stride, amp, nvir,
+                                             stride, 1.0, W, nact, (long long)nact * nact, nvir); }, 20);
     // Batched over a for NI occupied orbitals at once (NI * nvir entries), per i.
-    float t2 = time_ms([&] { gemm_rm_batched(hd, false, true, nact, nact, nvir, 1.0, amp_t, nvir, (long long)nact * nvir,
-                                             amp, nvir, (long long)nact * nvir, 1.0, W, nact, (long long)nact * nact,
-                                             nvir * NI); }, 20) / NI;
+    float t2 = time_ms([&] { gemm_rm_batched(hd, false, true, nact, nact, nvir, 1.0, amp_t, nvir, stride, amp, nvir,
+                                             stride, 1.0, W, nact, (long long)nact * nact, nvir * NI); }, 20) / NI;
     // Final reduction P = -2 sum_a W[a]: one GEMV per build.
     const double m2 = -2.0, zero = 0.0;
     float t3 = time_ms([&] { CK(cublasDgemv(hd, CUBLAS_OP_N, nact * nact, nvir, &m2, W, nact * nact, ones, 1, &zero, P,

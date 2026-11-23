@@ -57,8 +57,9 @@ int main()
     for (auto &x : h)
         x = rand() / (double)RAND_MAX - 0.5;
     cudaMemcpy(B, h.data(), h.size() * 8, cudaMemcpyHostToDevice);
-    cudaMemcpy(V, h.data(), block * NIMAX * 8 < h.size() * 8 ? block * NIMAX * 8 : h.size() * 8, cudaMemcpyHostToDevice);
-    cudaMemcpy(amp, h.data(), block * NIMAX * 8 < h.size() * 8 ? block * NIMAX * 8 : h.size() * 8, cudaMemcpyHostToDevice);
+    // h (nact * nvir * naux values) is longer than NIMAX blocks of V.
+    cudaMemcpy(V, h.data(), block * NIMAX * 8, cudaMemcpyHostToDevice);
+    cudaMemcpy(amp, h.data(), block * NIMAX * 8, cudaMemcpyHostToDevice);
     cublasHandle_t hd;
     CK(cublasCreate(&hd));
     const double gf_v = 2.0 * nvir * (double)nact * nvir * naux / 1e9;
