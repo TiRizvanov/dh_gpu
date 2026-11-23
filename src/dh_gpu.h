@@ -73,7 +73,7 @@ struct DeviceData {
 
     // Arrays that live through one PT2 build.
     double *d_metric;  // naux x naux: (P|Q), then L of (P|Q) = L L^T (cuSOLVER, column-major lower)
-    double *d_B;       // nocc x nvir x naux: (oa|P), then B = L^-1 (oa|P), then (active rows) c = L^-T B
+    double *d_B;       // nocc x nvir x naux: (oa|P), then B = L^-1 (oa|P)
     double *d_gamma3;  // nact x nvir x naux: Gh, then Gamma = L^-T Gh
     double *d_gamma2;  // naux x naux: gamma_PQ
     double *d_V;       // nvir x nact x nvir: (ia|jb) of the current i, [a][j][b]
