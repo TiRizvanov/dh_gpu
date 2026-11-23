@@ -19,10 +19,12 @@ Status:
 - `dh_cpu`, the C++ CPU reference of the GPU steps, passes on every test
   system with errors between 1e-14 and 6e-13, with one auxiliary batch and
   with many.
-- `dh_gpu`, the v1 GPU code, is written and has passed clang's CUDA front
-  end (host and sm_70 device code, no warnings); its cuBLAS and cuSOLVER call
-  sequence was replayed on the CPU and matches the reference to 1e-15. It
-  has not yet been built with nvcc or run on a GPU: that is the next step.
+- `dh_gpu` builds with nvcc 12.9 for sm_70 and passes on every test system
+  with errors between 1e-14 and 2e-12, with one auxiliary batch and with
+  many; compute-sanitizer memcheck, initcheck and racecheck are clean. On
+  `water16` it takes 584 ms on a V100, against 1037 ms for v1 on the
+  same node and 49 s for `dh_cpu` with 80 threads; `log.txt` records every
+  version, and docs/problem.md has the step times.
 
 ## Quick start
 

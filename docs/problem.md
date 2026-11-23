@@ -131,8 +131,23 @@ load and are for orientation only; `log.txt` uses the V100 nodes.
 
 On the CPU the matrix products dominate. On the GPU they run in cuBLAS at
 close to peak, while the integral kernels of v1 are simple (one thread per
-task, arrays in local memory), so a much larger share of the GPU time is
-expected in steps 2, 6 and 8. Measure it first (`scripts/profile_gpu.sbatch`).
+task, arrays in local memory), so a much larger share of the GPU time is in
+steps 2, 6 and 8. Measured on a V100 (node gpu2, median of 3, one job,
+log.txt "summary"):
+
+| step | v1 | final |
+|---|---:|---:|
+| 1 metric | 2.6 | 1.9 |
+| 2 3c integrals, B pass | 23.9 | 16.0 |
+| 3 transform to B | 43.5 | 29.3 |
+| 4 PT2 pair loop | 544.7 | 449.2 |
+| 5 back-transform | 30.8 | 24.0 |
+| 6 3c integrals, gradient pass | 23.9 | 0.0 |
+| 7 transforms, gradient pass | 47.2 | 24.7 |
+| 8 3c derivative contraction | 311.5 | 35.5 |
+| 9 Y, 2c derivatives | 7.6 | 1.9 |
+| download | 1.6 | 1.5 |
+| total | 1037.4 | 584.0 |
 
 The CPU numbers to beat come from `tools/pyscf_baseline.py`: PySCF's DF-MP2
 energy (energy only; PySCF has no DF-MP2 gradient) and the NumPy reference
