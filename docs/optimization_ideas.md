@@ -155,8 +155,12 @@ known to tolerate single-precision matrix products with a correction step
 It changes the numbers, so use it only with an error bound that keeps every
 output inside the tolerance, and agree on it first.
 
-Status: not done; it needs agreement. On `water16` the pair loop is now
-about 77 percent of the time and runs at the speed of its FP64 products.
+Status: done as an opt-in flag, `dh_gpu --mixed` (log.txt "decision B"):
+FP32 `V` and `Gh` products, without a correction step, everything else FP64.
+FP64 stays the default with its `1e-8` check. The pair loop is 1.5x to 1.7x
+faster on the V100 and the total 1.35x (water16) to 1.6x (water32); `E_PT2`
+moves by 1.5e-7 and 7.6e-7 hartree and the complete water16 gradient by
+3.2e-9 hartree/bohr.
 
 ## Suggested order
 

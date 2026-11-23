@@ -83,7 +83,8 @@ def main():
 
         run_gpu4pyscf()  # warm-up: CUDA context and kernel loading
         seconds, e_corr = best_time(run_gpu4pyscf, args.repeat)
-        print(f"  gpu4pyscf_dfmp2 {seconds * 1000:9.1f} ms   E_os + E_ss {e_corr:.10f} (GPU4PySCF {gpu4pyscf.__version__})")
+        print(f"  gpu4pyscf_dfmp2 {seconds * 1000:9.1f} ms   E_os + E_ss {e_corr:.10f} "
+              f"(GPU4PySCF {gpu4pyscf.__version__})")
         return
     seconds, e_corr = best_time(run_pyscf, args.repeat)
     print(f"  pyscf_dfmp2  {seconds * 1000:12.1f} ms   E_os + E_ss {e_corr:.10f}")
