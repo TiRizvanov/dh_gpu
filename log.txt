@@ -1,3 +1,17 @@
 # Optimization log, one entry per version, newest last (README.md, "Workflow").
 # The first two entries are the CPU reference (make dh_cpu, GPU node,
 # all threads) and GPU v1 (make), both measured on a V100 node.
+
+commit 7d56bba
+CPU reference (make dh_cpu): the nine steps of docs/problem.md as plain loops with OpenMP, sharing the integral headers with the GPU code; GPU node gpu1 (2 x Xeon Gold 6148, 80 OpenMP threads, sbatch --nodelist=gpu1 scripts/run_cpu.sbatch), default 512 MB batches (4 for water16, 1 for water8)
+references: docs/problem.md (the nine steps); Weigend and Haser 1997, doi:10.1007/s002140050269 (RI-MP2 gradient); Helgaker, Jorgensen, Olsen, Molecular Electronic-Structure Theory, sections 9.5 and 9.9 (McMurchie-Davidson integrals)
+RESULT water8_def2svp_b2plyp total_ms=2524.670 pair_loop_ms=1010.522 int3c_ms=292.767 deriv3c_ms=273.703 max_err=2.38e-13 PASS
+RESULT water16_def2svp_b2plyp total_ms=55449.938 pair_loop_ms=33448.930 int3c_ms=2554.742 deriv3c_ms=1156.625 max_err=5.82e-13 PASS
+on water16 the pair loop is 60 percent of the time and the transforms (steps 3, 5, 7) 32 percent, all plain-loop matrix products; the same job ran tools/pyscf_baseline.py (PySCF 2.14.0, 80 threads): the NumPy reference of everything dh_gpu computes takes 58137.5 ms on water16 (5224.0 ms on water8) and PySCF's DF-MP2 energy alone 2256.7 ms (450.6 ms); kept as the CPU baseline
+
+commit 7d56bba
+GPU v1 (make): steps 1, 3, 4, 5, 7 and 9 with cuBLAS and cuSOLVER through the row-major wrappers, steps 2, 6, 8 and the two-center terms with one thread per (shell pair, auxiliary shell) task and one launch per (l_i, l_j, l_P) class; nvcc 12.9 built the handover code for sm_70 without a change or a warning
+references: docs/problem.md; cuBLAS and cuSOLVER documentation (cublasDgemm, cublasDgemmStridedBatched, cublasDtrsm, cusolverDnDpotrf)
+RESULT water8_def2svp_b2plyp total_ms=248.749 pair_loop_ms=29.106 int3c_ms=23.202 deriv3c_ms=174.222 max_err=2.49e-13 PASS
+RESULT water16_def2svp_b2plyp total_ms=1137.346 pair_loop_ms=596.456 int3c_ms=50.994 deriv3c_ms=341.667 max_err=7.04e-13 PASS
+on the node of the CPU entry (gpu1, scripts/run_gpu.sbatch): water16 48.8x faster than dh_cpu and 51.1x faster than the NumPy reference, and the PySCF DF-MP2 energy alone takes 2.0x as long as everything here (water8: 10.1x and 21.0x); water16 fits in one auxiliary batch (5.21 GB on the device); nsys on water16 (ms): pair loop 598 = V products 191 (6.0 TFLOP/s) + Gh products 196 (5.8) + P_vir 55 (4.9) + P_occ 112 (0.48: a 64 x 64 result that cuBLAS splits 320 ways into 64-thread blocks) + amplitudes_kernel 42; deriv3c 346 over 24 classes, by auxiliary l: f 156, d 109, p 60, s 22; ptxas: deriv3c 96 to 255 registers and stack frames up to 6608 bytes ((dd|f)), int3c up to 4256 bytes; Nsight Compute on the 24 deriv3c launches: achieved occupancy 3 to 26 percent (12.5 to 31 theoretical, limited by registers), 9 to 24 of 32 threads active per instruction (16 in the f classes, whose 64-thread blocks hold only the 16 f shells), FP64 pipe 2 to 5 percent busy in the large classes, top stalls barrier (block_sum waits for the slowest thread), no_instruction and long_scoreboard; compute-sanitizer memcheck (leak check) and initcheck clean on both water1 systems; all five systems PASS; kept as the starting point
