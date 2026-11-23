@@ -38,6 +38,10 @@
         } \
     } while (0)
 
+// Streams for the class launches of the integral kernels (int2c.cu, int3c.cu):
+// most classes alone fill only a few SMs, so they run concurrently.
+constexpr int NCLASS_STREAMS = 8;
+
 // Device copies of the inputs and the work arrays (d_ = device memory).
 // Arrays are row-major like their host counterparts; index
 // names as in docs/problem.md.
@@ -100,7 +104,17 @@ struct DeviceData {
     int *d_info;
     cublasHandle_t cublas;
     cusolverDnHandle_t cusolver;
+    // Blocking streams (cudaStreamCreate): they synchronize with the legacy default stream
+    // of cuBLAS and the step timer, so a class launch starts after the default-stream work
+    // before it and the next default-stream operation waits for every class launch.
+    cudaStream_t class_streams[NCLASS_STREAMS];
 };
+
+// The stream of the next class launch, round-robin.
+inline cudaStream_t next_class_stream(const DeviceData &gpu, int &launch)
+{
+    return gpu.class_streams[launch++ % NCLASS_STREAMS];
+}
 
 // Row-major C (m x n) = alpha op(A) op(B) + beta C with op(A) m x k and
 // op(B) k x n; lda, ldb, ldc are row lengths. cuBLAS is column-major, and a
