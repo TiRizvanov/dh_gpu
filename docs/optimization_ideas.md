@@ -99,7 +99,7 @@ several batches or when the kernels and the products take similar time.
 ## 9. Larger systems
 
 Memory grows as `nocc x nvir x naux` for `B` and as `nact x nvir^2` for each
-of the five pair-loop buffers (3.4 GB each for 64 waters). Split the pair
+of the three pair-loop buffers (3.4 GB each for 64 waters). Split the pair
 loop into blocks of `j`, and keep `B` in pinned host memory and stream the
 blocks it needs when it does not fit. This is what makes systems beyond
 about 40 waters possible on one V100.
