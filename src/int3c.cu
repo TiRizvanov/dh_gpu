@@ -4,39 +4,63 @@
 //            with Gamma^P_mu nu in the same layout as A3.
 // deriv3c is the kernel to optimize (docs/problem.md).
 //
-// Mapping (v1): one thread per (orbital shell pair, auxiliary shell) task.
-// One launch per class (l_i, l_j, l_P): blockIdx.y picks a shell pair of the
-// class and the threads of a block take consecutive auxiliary shells of
-// angular momentum l_P in the batch, so all threads of a block run the same
-// loops and read the same pair data (broadcast loads). Consecutive auxiliary
-// shells have consecutive functions, and P is the fastest index of A3, so the
-// writes of a warp fall into a few cache lines.
+// Mapping: one thread per (orbital shell pair, auxiliary shell) task, one
+// launch per class (l_i, l_j, l_P), one warp per block. The auxiliary shells
+// of angular momentum l_P in the batch are cut into segments of seg
+// consecutive shells (32, or 16 or 8 when the batch has few of them, as for
+// the 16 f shells of water16), and a warp takes 32 / seg shell pairs times one
+// segment: blockIdx.x picks the segment, blockIdx.y the group of pairs. The
+// lanes of a segment run the same loops and read the same pair data
+// (broadcast loads), and make_pair_data orders the pairs of a class by
+// primitive count, so the pairs of one warp have loops of similar length.
+// Consecutive auxiliary shells have consecutive functions, and P is the
+// fastest index of A3, so the writes of a segment fall into a few cache lines.
 
 #include <algorithm>
 
 #include "dh_gpu.h"
 #include "integrals.h"
 
-constexpr int AUX_SHELLS_PER_BLOCK = 64;
+constexpr int WARP_SIZE = 32;
 constexpr int MAX_GRID_DIM_Y = 65535;  // CUDA limit on gridDim.y
+
+// Lanes per shell pair: the smallest of 32, 16, 8 that still holds the
+// auxiliary shells of the launch.
+static int segment_width(int nshells)
+{
+    int seg = WARP_SIZE;
+    while (seg > 8 && nshells <= seg / 2)
+        seg /= 2;
+    return seg;
+}
+
+// Sum of v over the seg lanes of a segment, valid in its first lane. Every
+// lane of the warp must call it; seg is a power of two dividing 32.
+__device__ inline double segment_sum(double v, int seg)
+{
+    for (int offset = seg / 2; offset > 0; offset /= 2)
+        v += __shfl_down_sync(0xffffffff, v, offset, seg);
+    return v;
+}
 
 template <int LA, int LB, int LC>
 __global__ void int3c_kernel(const Shell *__restrict__ shells, const ShellPair *__restrict__ pairs, int npairs,
                              const PrimPair *__restrict__ prims, const double *__restrict__ hermite_E,
                              const Shell *__restrict__ aux_shells, int naux_shells,
                              const double *__restrict__ aux_exponents, const double *__restrict__ aux_coefficients,
-                             int nao, int p0, int np, double *__restrict__ A3)
+                             int nao, int p0, int np, int seg, double *__restrict__ A3)
 {
     constexpr int NB = ncart(LB);
     constexpr int NC = ncart(LC);
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    const int c = blockIdx.x * seg + threadIdx.x % seg;
     if (c >= naux_shells)
         return;
     const Shell aux = aux_shells[c];
     const int p = aux.offset - p0;
+    const int pairs_per_warp = WARP_SIZE / seg;
 
-    // Systems with more than 65535 pairs in a class reuse each block for several pairs.
-    for (int ip = blockIdx.y; ip < npairs; ip += gridDim.y) {
+    // Systems with more pairs than fit in gridDim.y reuse each warp for several groups.
+    for (int ip = blockIdx.y * pairs_per_warp + threadIdx.x / seg; ip < npairs; ip += gridDim.y * pairs_per_warp) {
         const ShellPair pair = pairs[ip];
         const int off_i = shells[pair.i].offset;
         const int off_j = shells[pair.j].offset;
@@ -64,24 +88,26 @@ __global__ void deriv3c_kernel(const Shell *__restrict__ shells, const ShellPair
                                const PrimPair *__restrict__ prims, const double *__restrict__ hermite_E,
                                const Shell *__restrict__ aux_shells, int naux_shells,
                                const double *__restrict__ aux_exponents, const double *__restrict__ aux_coefficients,
-                               int nao, int p0, int np, const double *__restrict__ gamma_ao, double *grad)
+                               int nao, int p0, int np, int seg, const double *__restrict__ gamma_ao, double *grad)
 {
     constexpr int NB = ncart(LB);
     constexpr int NC = ncart(LC);
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    // Threads past the last shell take part in the block reductions with zeros.
-    const bool active = c < naux_shells;
-    const Shell aux = aux_shells[active ? c : 0];
+    const int c = blockIdx.x * seg + threadIdx.x % seg;
+    const int pairs_per_warp = WARP_SIZE / seg;
+    // Lanes past the last shell or pair take part in the segment sums with zeros.
+    const Shell aux = aux_shells[min(c, naux_shells - 1)];
     const int p = aux.offset - p0;
 
-    for (int ip = blockIdx.y; ip < npairs; ip += gridDim.y) {
-        const ShellPair pair = pairs[ip];
+    for (int ip0 = blockIdx.y * pairs_per_warp; ip0 < npairs; ip0 += gridDim.y * pairs_per_warp) {
+        const int ip = ip0 + threadIdx.x / seg;
+        const bool has_pair = ip < npairs;
+        const ShellPair pair = pairs[min(ip, npairs - 1)];
         const Shell si = shells[pair.i];
         const Shell sj = shells[pair.j];
         double dA[3] = {0.0, 0.0, 0.0};
         double dC[3] = {0.0, 0.0, 0.0};
         // Translational invariance: three centers on one atom add nothing.
-        if (active && !(si.atom == sj.atom && si.atom == aux.atom)) {
+        if (has_pair && c < naux_shells && !(si.atom == sj.atom && si.atom == aux.atom)) {
             // (mu nu|P) = (nu mu|P): a pair of two shells carries Gamma_mu nu + Gamma_nu mu.
             double G[ncart(LA) * NB * NC];
             for (int a = 0; a < ncart(LA); ++a) {
@@ -94,15 +120,15 @@ __global__ void deriv3c_kernel(const Shell *__restrict__ shells, const ShellPair
             }
             shell_triple_3c_deriv<LA, LB, LC>(prims + pair.prim_offset, pair.nprim, hermite_E, aux, aux_exponents,
                                               aux_coefficients, G, dA, dC);
-            // The auxiliary atom differs between threads: one atomic per component.
+            // The auxiliary atom differs between lanes: one atomic per component.
             for (int d = 0; d < 3; ++d)
                 atomicAdd(&grad[3 * aux.atom + d], 4.0 * dC[d]);
         }
-        // Both orbital atoms are the same for the whole block: reduce first.
+        // Both orbital atoms are the same for the lanes of a segment: reduce first.
         for (int d = 0; d < 3; ++d) {
-            const double sum_a = block_sum(dA[d]);
-            const double sum_b = block_sum(-dA[d] - dC[d]);
-            if (threadIdx.x == 0) {
+            const double sum_a = segment_sum(dA[d], seg);
+            const double sum_b = segment_sum(-dA[d] - dC[d], seg);
+            if (has_pair && threadIdx.x % seg == 0) {
                 atomicAdd(&grad[3 * si.atom + d], 4.0 * sum_a);
                 atomicAdd(&grad[3 * sj.atom + d], 4.0 * sum_b);
             }
@@ -110,13 +136,15 @@ __global__ void deriv3c_kernel(const Shell *__restrict__ shells, const ShellPair
     }
 }
 
-// The threads x blocks shape of one class launch, or false if the class is empty.
-static bool launch_shape(int npairs, int nshells, dim3 &blocks, dim3 &threads)
+// The warps of one class launch and the segment width, or false if the class is empty.
+static bool launch_shape(int npairs, int nshells, dim3 &blocks, dim3 &threads, int &seg)
 {
     if (npairs == 0 || nshells == 0)
         return false;
-    threads = dim3(AUX_SHELLS_PER_BLOCK);
-    blocks = dim3((nshells + AUX_SHELLS_PER_BLOCK - 1) / AUX_SHELLS_PER_BLOCK, std::min(npairs, MAX_GRID_DIM_Y));
+    seg = segment_width(nshells);
+    const int pairs_per_warp = WARP_SIZE / seg;
+    threads = dim3(WARP_SIZE);
+    blocks = dim3((nshells + seg - 1) / seg, std::min((npairs + pairs_per_warp - 1) / pairs_per_warp, MAX_GRID_DIM_Y));
     return true;
 }
 
@@ -128,12 +156,13 @@ static void launch_int3c(const DeviceData &gpu, const AuxBatch &batch)
     const int shell0 = batch.l_offset[LC];
     const int nshells = batch.l_offset[LC + 1] - shell0;
     dim3 blocks, threads;
-    if (!launch_shape(npairs, nshells, blocks, threads))
+    int seg;
+    if (!launch_shape(npairs, nshells, blocks, threads, seg))
         return;
     int3c_kernel<LA, LB, LC><<<blocks, threads>>>(gpu.d_shells, gpu.d_pairs + pair0, npairs, gpu.d_prims,
                                                   gpu.d_hermite_E, gpu.d_aux_shells + shell0, nshells,
                                                   gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.nao, batch.p0,
-                                                  batch.p1 - batch.p0, gpu.d_A3);
+                                                  batch.p1 - batch.p0, seg, gpu.d_A3);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -145,12 +174,13 @@ static void launch_deriv3c(const DeviceData &gpu, const AuxBatch &batch)
     const int shell0 = batch.l_offset[LC];
     const int nshells = batch.l_offset[LC + 1] - shell0;
     dim3 blocks, threads;
-    if (!launch_shape(npairs, nshells, blocks, threads))
+    int seg;
+    if (!launch_shape(npairs, nshells, blocks, threads, seg))
         return;
     deriv3c_kernel<LA, LB, LC><<<blocks, threads>>>(gpu.d_shells, gpu.d_pairs + pair0, npairs, gpu.d_prims,
                                                     gpu.d_hermite_E, gpu.d_aux_shells + shell0, nshells,
                                                     gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.nao, batch.p0,
-                                                    batch.p1 - batch.p0, gpu.d_A3, gpu.d_grad);
+                                                    batch.p1 - batch.p0, seg, gpu.d_A3, gpu.d_grad);
     CUDA_CHECK(cudaGetLastError());
 }
 
