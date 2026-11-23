@@ -77,8 +77,8 @@ struct DeviceData {
     double *d_gamma3;  // nact x nvir x naux: Gh, then Gamma = L^-T Gh
     double *d_gamma2;  // naux x naux: gamma_PQ
     double *d_V;       // nvir x nact x nvir: (ia|jb) of the current i, [a][j][b]
-    double *d_amp;     // t,  [a][j][b]
-    double *d_amp_t;   // Tt, [a][j][b]
+    double *d_amp[2];    // t,  [a][j][b], two buffers: iteration i of the pair loop uses i % 2
+    double *d_amp_t[2];  // Tt, [a][j][b]
     double *d_p_occ_a; // nvir x nact x nact: sum_i sum_b Tt[a][j][b] t[a][l][b], P_occ before the sum over a
     double *d_ones;    // nvir ones, the vector of that sum
     double *d_p_occ;   // nact x nact
@@ -108,6 +108,9 @@ struct DeviceData {
     // of cuBLAS and the step timer, so a class launch starts after the default-stream work
     // before it and the next default-stream operation waits for every class launch.
     cudaStream_t class_streams[NCLASS_STREAMS];
+    // Pair loop: the amplitudes of buffer b are ready, the products that read buffer b are done.
+    cudaEvent_t amplitudes_ready[2];
+    cudaEvent_t products_done[2];
 };
 
 // The stream of the next class launch, round-robin.
@@ -170,5 +173,5 @@ void int3c_batch_gpu(const DeviceData &gpu, const AuxBatch &batch);
 void deriv3c_batch_gpu(const DeviceData &gpu, const AuxBatch &batch);
 
 // pt2.cu
-void amplitudes_gpu(const DeviceData &gpu, double e_i);  // d_amp*, d_energy from d_V
+void amplitudes_gpu(const DeviceData &gpu, double e_i, int buffer, cudaStream_t stream);  // d_amp*[buffer], d_energy from d_V
 void swap_leading_axes_gpu(const double *d_in, int n0, int n1, int n2, double *d_out);  // [i0][i1][i2] -> [i1][i0][i2]

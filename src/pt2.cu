@@ -60,13 +60,14 @@ __global__ void amplitudes_kernel(const double *__restrict__ V, const double *__
     }
 }
 
-void amplitudes_gpu(const DeviceData &gpu, double e_i)
+void amplitudes_gpu(const DeviceData &gpu, double e_i, int buffer, cudaStream_t stream)
 {
     const int tiles = (gpu.nvir + TILE - 1) / TILE;
     const dim3 blocks(tiles, tiles, gpu.nact);
-    amplitudes_kernel<<<blocks, TILE_THREADS>>>(gpu.d_V, gpu.d_mo_energy + gpu.nfrozen, gpu.d_mo_energy + gpu.nocc, e_i,
-                                                gpu.nact, gpu.nvir, gpu.c_os, gpu.c_ss, gpu.d_amp, gpu.d_amp_t,
-                                                gpu.d_energy);
+    amplitudes_kernel<<<blocks, TILE_THREADS, 0, stream>>>(gpu.d_V, gpu.d_mo_energy + gpu.nfrozen,
+                                                           gpu.d_mo_energy + gpu.nocc, e_i, gpu.nact, gpu.nvir,
+                                                           gpu.c_os, gpu.c_ss, gpu.d_amp[buffer],
+                                                           gpu.d_amp_t[buffer], gpu.d_energy);
     CUDA_CHECK(cudaGetLastError());
 }
 

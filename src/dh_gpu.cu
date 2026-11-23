@@ -37,7 +37,7 @@ static size_t persistent_bytes(const System &sys)
 {
     const size_t nao = sys.nao, naux = sys.naux, nmo = sys.nmo, nocc = sys.nocc;
     const size_t nact = sys.nact(), nvir = sys.nvir();
-    const size_t doubles = 2 * naux * naux + nocc * nvir * naux + nact * nvir * naux + 3 * nvir * nact * nvir +
+    const size_t doubles = 2 * naux * naux + nocc * nvir * naux + nact * nvir * naux + 5 * nvir * nact * nvir +
                            nvir * nact * nact + nvir + nact * nact + nvir * nvir + nao * (nact + nvir) +
                            nmo * (nact + nvir) + 3 * sys.natoms + 2;
     return doubles * sizeof(double);
@@ -105,8 +105,12 @@ static DeviceData upload_system(const System &sys, const PairData &pair_data, in
     gpu.d_gamma3 = device_doubles(nact * nvir * naux);
     gpu.d_gamma2 = device_doubles(naux * naux);
     gpu.d_V = device_doubles(block);
-    gpu.d_amp = device_doubles(block);
-    gpu.d_amp_t = device_doubles(block);
+    for (int b = 0; b < 2; ++b) {
+        gpu.d_amp[b] = device_doubles(block);
+        gpu.d_amp_t[b] = device_doubles(block);
+        CUDA_CHECK(cudaEventCreateWithFlags(&gpu.amplitudes_ready[b], cudaEventDisableTiming));
+        CUDA_CHECK(cudaEventCreateWithFlags(&gpu.products_done[b], cudaEventDisableTiming));
+    }
     gpu.d_p_occ_a = device_doubles(nvir * nact * nact);
     gpu.d_ones = to_device(std::vector<double>(nvir, 1.0));
     gpu.d_p_occ = device_doubles(nact * nact);
@@ -139,8 +143,8 @@ static DeviceData upload_system(const System &sys, const PairData &pair_data, in
 static void free_device(DeviceData &gpu)
 {
     double *arrays[] = {gpu.d_hermite_E, gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.d_mo_coeff,
-                        gpu.d_mo_energy, gpu.d_metric, gpu.d_B, gpu.d_gamma3, gpu.d_gamma2, gpu.d_V, gpu.d_amp,
-                        gpu.d_amp_t, gpu.d_p_occ_a, gpu.d_ones, gpu.d_p_occ, gpu.d_p_vir, gpu.d_X, gpu.d_Z,
+                        gpu.d_mo_energy, gpu.d_metric, gpu.d_B, gpu.d_gamma3, gpu.d_gamma2, gpu.d_V, gpu.d_amp[0],
+                        gpu.d_amp[1], gpu.d_amp_t[0], gpu.d_amp_t[1], gpu.d_p_occ_a, gpu.d_ones, gpu.d_p_occ, gpu.d_p_vir, gpu.d_X, gpu.d_Z,
                         gpu.d_y_occ, gpu.d_y_vir, gpu.d_grad, gpu.d_energy, gpu.d_A3, gpu.d_Ho, gpu.d_Rb, gpu.d_H,
                         gpu.d_Gb, gpu.d_GbT, gpu.d_G2, gpu.d_solver_work};
     for (double *d_array : arrays)
@@ -154,6 +158,10 @@ static void free_device(DeviceData &gpu)
     CUSOLVER_CHECK(cusolverDnDestroy(gpu.cusolver));
     for (cudaStream_t stream : gpu.class_streams)
         CUDA_CHECK(cudaStreamDestroy(stream));
+    for (int b = 0; b < 2; ++b) {
+        CUDA_CHECK(cudaEventDestroy(gpu.amplitudes_ready[b]));
+        CUDA_CHECK(cudaEventDestroy(gpu.products_done[b]));
+    }
 }
 
 // GPU time per step from CUDA events on the default stream. A step can be
@@ -265,21 +273,37 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
                              nocc * nvir, &one, gpu.d_metric, naux, gpu.d_B, naux));
     timer.end();
 
-    // 4. Pair loop over active i: V_i = B_i B_act^T, amplitudes, Gh_i, P_vir, P_occ.
+    // 4. Pair loop over active i: V_i = B_i B_act^T, amplitudes, Gh_i, P_vir, P_occ. Two of the
+    // class streams (blocking: they wait for the solve before and the GEMV after the loop waits
+    // for them) overlap consecutive iterations: one forms V_i and the amplitudes of i in buffer
+    // i % 2, the other the products of i from that buffer, while the first goes on with i + 1.
     timer.begin(STEP_PAIR_LOOP);
+    const cudaStream_t amplitude_stream = gpu.class_streams[0];
+    const cudaStream_t product_stream = gpu.class_streams[1];
     for (int i = 0; i < nact; ++i) {
+        const int b = i % 2;
+        CUBLAS_CHECK(cublasSetStream(cublas, amplitude_stream));
         gemm_rm(cublas, false, true, nvir, nact * nvir, naux, 1.0, d_b_act + (size_t)i * nvir * naux, naux, d_b_act,
                 naux, 0.0, gpu.d_V, nact * nvir);
-        amplitudes_gpu(gpu, sys.mo_energy[nf + i]);
-        gemm_rm(cublas, false, false, nvir, naux, nact * nvir, 1.0, gpu.d_amp_t, nact * nvir, d_b_act, naux, 0.0,
+        if (i >= 2)  // the products of i - 2 still read buffer b
+            CUDA_CHECK(cudaStreamWaitEvent(amplitude_stream, gpu.products_done[b]));
+        amplitudes_gpu(gpu, sys.mo_energy[nf + i], b, amplitude_stream);
+        CUDA_CHECK(cudaEventRecord(gpu.amplitudes_ready[b], amplitude_stream));
+
+        CUDA_CHECK(cudaStreamWaitEvent(product_stream, gpu.amplitudes_ready[b]));
+        CUBLAS_CHECK(cublasSetStream(cublas, product_stream));
+        gemm_rm(cublas, false, false, nvir, naux, nact * nvir, 1.0, gpu.d_amp_t[b], nact * nvir, d_b_act, naux, 0.0,
                 gpu.d_gamma3 + (size_t)i * nvir * naux, naux);
-        gemm_rm(cublas, false, true, nvir, nvir, nact * nvir, 2.0, gpu.d_amp_t, nact * nvir, gpu.d_amp, nact * nvir,
-                1.0, gpu.d_p_vir, nvir);
+        gemm_rm(cublas, false, true, nvir, nvir, nact * nvir, 2.0, gpu.d_amp_t[b], nact * nvir, gpu.d_amp[b],
+                nact * nvir, 1.0, gpu.d_p_vir, nvir);
         // P_occ_a[a][j][l] += sum_b Tt[a][j][b] t[a][l][b], one product per a. A single product over
         // k = (a, b) has an nact x nact result, too few output tiles to fill the GPU (5x slower).
-        gemm_rm_batched(cublas, false, true, nact, nact, nvir, 1.0, gpu.d_amp_t, nvir, (long long)nact * nvir,
-                        gpu.d_amp, nvir, (long long)nact * nvir, 1.0, gpu.d_p_occ_a, nact, (long long)nact * nact, nvir);
+        gemm_rm_batched(cublas, false, true, nact, nact, nvir, 1.0, gpu.d_amp_t[b], nvir, (long long)nact * nvir,
+                        gpu.d_amp[b], nvir, (long long)nact * nvir, 1.0, gpu.d_p_occ_a, nact, (long long)nact * nact,
+                        nvir);
+        CUDA_CHECK(cudaEventRecord(gpu.products_done[b], product_stream));
     }
+    CUBLAS_CHECK(cublasSetStream(cublas, 0));
     // P_occ = -2 sum_a P_occ_a[a]: P_occ_a read column-major is (nact nact) x nvir.
     CUBLAS_CHECK(cublasDgemv(cublas, CUBLAS_OP_N, nact * nact, nvir, &minus_two, gpu.d_p_occ_a, nact * nact,
                              gpu.d_ones, 1, &zero, gpu.d_p_occ, 1));
