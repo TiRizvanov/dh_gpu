@@ -1,7 +1,7 @@
 // Dense linear algebra for the CPU reference: plain row-major loops with
 // OpenMP, the same operations the GPU driver hands to cuBLAS and cuSOLVER.
-// Readable rather than fast; tools/pyscf_baseline.py times a BLAS-based CPU
-// code for comparison.
+// Readable rather than fast; make dh_cpu_blas builds the same functions on
+// BLAS and LAPACK (linalg_cpu.cpp, CPU_BLAS) for a fair CPU baseline.
 #pragma once
 
 // C = alpha op(A) op(B) + beta C for row-major matrices, op(A) m x k,

@@ -4,6 +4,7 @@ __pycache__/
 dh_gpu
 dh_gpu_debug
 dh_cpu
+dh_cpu_blas
 make.out
 *.out
 reports/
