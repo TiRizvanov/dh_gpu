@@ -5,8 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-
-#include <sys/stat.h>
+#include <filesystem>
 
 static const char *STEP_LABELS[NSTEPS] = {
     "1  metric (P|Q), Cholesky",
@@ -145,7 +144,8 @@ static void write_doubles(const std::string &path, const std::vector<double> &va
 
 void save_results(const std::string &dir, const Results &res)
 {
-    mkdir(dir.c_str(), 0755);  // an existing directory is fine
+    std::error_code ignored;  // a failure shows up when the files are opened below
+    std::filesystem::create_directories(dir, ignored);
     FILE *file = fopen((dir + "/pt2_energy.txt").c_str(), "w");
     if (!file) {
         fprintf(stderr, "Error: cannot write to %s\n", dir.c_str());
