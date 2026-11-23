@@ -52,7 +52,7 @@ Everything is in `data/<system>/`, written by `tools/export_system.py`:
 ## The nine steps
 
 ```
-1. J[P][Q] = (P|Q); J = L L^T                          two-center integrals; Cholesky (cuSOLVER)
+1. J[P][Q] = (P|Q); J = L L^T                          two-center integrals; Cholesky (cuSOLVER), dh_gpu also L^-1
 for each auxiliary batch (range of P):
 2.   A[mu][nu][p] = (mu nu|P)                          three-center integrals (kernel)
 3.   (oa|P) = sum_mu nu C[mu][o] C[nu][a] A            matrix products; after all batches B = L^-1 (oa|P)

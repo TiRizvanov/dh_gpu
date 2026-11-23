@@ -153,7 +153,13 @@ static DeviceData upload_system(const System &sys, const PairData &pair_data, in
     CUSOLVER_CHECK(cusolverDnDpotrf_bufferSize(gpu.cusolver, CUBLAS_FILL_MODE_LOWER, gpu.naux, gpu.d_metric,
                                                gpu.naux, &gpu.solver_lwork));
     gpu.d_solver_work = device_doubles(gpu.solver_lwork);
-    CUDA_CHECK(cudaMalloc((void **)&gpu.d_info, sizeof(int)));
+    size_t trtri_host_bytes = 0;
+    CUSOLVER_CHECK(cusolverDnXtrtri_bufferSize(gpu.cusolver, CUBLAS_FILL_MODE_LOWER, CUBLAS_DIAG_NON_UNIT, gpu.naux,
+                                               CUDA_R_64F, gpu.d_metric, gpu.naux, &gpu.trtri_device_bytes,
+                                               &trtri_host_bytes));
+    CUDA_CHECK(cudaMalloc(&gpu.d_trtri_work, std::max<size_t>(1, gpu.trtri_device_bytes)));
+    gpu.h_trtri_work.resize(trtri_host_bytes);
+    CUDA_CHECK(cudaMalloc((void **)&gpu.d_info, 2 * sizeof(int)));
     return gpu;
 }
 
@@ -171,6 +177,7 @@ static void free_device(DeviceData &gpu)
     CUDA_CHECK(cudaFree(gpu.d_prims));
     CUDA_CHECK(cudaFree(gpu.d_aux_shells));
     CUDA_CHECK(cudaFree(gpu.d_aux_prim_shells));
+    CUDA_CHECK(cudaFree(gpu.d_trtri_work));
     CUDA_CHECK(cudaFree(gpu.d_info));
     CUBLAS_CHECK(cublasDestroy(gpu.cublas));
     CUSOLVER_CHECK(cusolverDnDestroy(gpu.cusolver));
@@ -255,11 +262,17 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
 
     // 1. Metric (P|Q) and its Cholesky factor L, (P|Q) = L L^T. potrf works on
     // column-major storage; (P|Q) is symmetric, so row- and column-major agree,
-    // and L ends up in the column-major lower triangle.
+    // and L ends up in the column-major lower triangle. L is then inverted in
+    // place: steps 3 and 5 multiply by L^-1 (cublasDtrmm), which is faster than
+    // solving with L (cublasDtrsm, tools/microbench/triangular_solves.cu).
     timer.begin(STEP_METRIC);
     metric_gpu(gpu);
     CUSOLVER_CHECK(cusolverDnDpotrf(gpu.cusolver, CUBLAS_FILL_MODE_LOWER, naux, gpu.d_metric, naux,
                                     gpu.d_solver_work, gpu.solver_lwork, gpu.d_info));
+    CUSOLVER_CHECK(cusolverDnXtrtri(gpu.cusolver, CUBLAS_FILL_MODE_LOWER, CUBLAS_DIAG_NON_UNIT, naux, CUDA_R_64F,
+                                    gpu.d_metric, naux, gpu.d_trtri_work, gpu.trtri_device_bytes,
+                                    gpu.h_trtri_work.data(), gpu.h_trtri_work.size(), gpu.d_info + 1));
+    const double *d_linv = gpu.d_metric;
     timer.end();
 
     // 2, 3. (oa|P) batch by batch, then B = L^-1 (oa|P).
@@ -281,10 +294,10 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
                                 (size_t)np * sizeof(double), (size_t)nocc * nvir, cudaMemcpyDeviceToDevice));
         timer.end();
     }
-    // Each row (o, a) of B, read column-major as a column of length naux: x <- L^-1 x.
+    // Each row (o, a) of B, read column-major as a column of length naux: x <- L^-1 x (in place).
     timer.begin(STEP_TRANSFORM_B);
-    CUBLAS_CHECK(cublasDtrsm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT, naux,
-                             nocc * nvir, &one, gpu.d_metric, naux, gpu.d_B, naux));
+    CUBLAS_CHECK(cublasDtrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT, naux,
+                             nocc * nvir, &one, d_linv, naux, gpu.d_B, naux, gpu.d_B, naux));
     timer.end();
 
     // 4. Pair loop over active i: V_i = B_i B_act^T, amplitudes, Gh_i, P_vir, P_occ.
@@ -308,16 +321,16 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
     timer.end();
 
     // 5. Raw auxiliary basis: Gamma = L^-T Gh, and gamma_PQ = sum_ia Gamma^P_ia c^Q_ia with the
-    // fitting coefficients c = L^-T B, so gamma = (Gamma^T B) L^-1: a solve with naux right-hand
-    // sides instead of one with nact * nvir. Each row of the row-major gamma, read column-major as
-    // a column, is x <- L^-T x like the rows of Gamma.
+    // fitting coefficients c = L^-T B, so gamma = (Gamma^T B) L^-1: a product with naux columns
+    // instead of nact * nvir. Each row of the row-major gamma, read column-major as a column, is
+    // x <- L^-T x like the rows of Gamma (in place).
     timer.begin(STEP_BACK_TRANSFORM);
-    CUBLAS_CHECK(cublasDtrsm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, naux,
-                             nact * nvir, &one, gpu.d_metric, naux, gpu.d_gamma3, naux));
+    CUBLAS_CHECK(cublasDtrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, naux,
+                             nact * nvir, &one, d_linv, naux, gpu.d_gamma3, naux, gpu.d_gamma3, naux));
     gemm_rm(cublas, true, false, naux, naux, nact * nvir, 1.0, gpu.d_gamma3, naux, d_b_act, naux, 0.0, gpu.d_gamma2,
             naux);
-    CUBLAS_CHECK(cublasDtrsm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, naux,
-                             naux, &one, gpu.d_metric, naux, gpu.d_gamma2, naux));
+    CUBLAS_CHECK(cublasDtrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, naux,
+                             naux, &one, d_linv, naux, gpu.d_gamma2, naux, gpu.d_gamma2, naux));
     timer.end();
 
     // 6, 7, 8. Gradient pass: the integrals of each batch again, contracted with Gamma. The batches
@@ -388,11 +401,12 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
     res.e_os = h_energy[0];
     res.e_ss = h_energy[1];
 
-    // A failed factorization leaves garbage in L; the check would fail too, but say why.
-    int h_info = 0;
-    CUDA_CHECK(cudaMemcpy(&h_info, gpu.d_info, sizeof(int), cudaMemcpyDeviceToHost));
-    if (h_info != 0) {
-        fprintf(stderr, "Error: Cholesky factorization of the auxiliary metric failed (info %d)\n", h_info);
+    // A failed factorization or inverse leaves garbage in L^-1; the check would fail too, but say why.
+    int h_info[2] = {0, 0};
+    CUDA_CHECK(cudaMemcpy(h_info, gpu.d_info, sizeof(h_info), cudaMemcpyDeviceToHost));
+    if (h_info[0] != 0 || h_info[1] != 0) {
+        fprintf(stderr, "Error: Cholesky factorization (info %d) or inverse (info %d) of the auxiliary metric failed\n",
+                h_info[0], h_info[1]);
         exit(EXIT_FAILURE);
     }
 

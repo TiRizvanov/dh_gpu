@@ -78,7 +78,7 @@ struct DeviceData {
     double *d_mo_energy;  // nmo
 
     // Arrays that live through one PT2 build.
-    double *d_metric;  // naux x naux: (P|Q), then L of (P|Q) = L L^T (cuSOLVER, column-major lower)
+    double *d_metric;  // naux x naux: (P|Q), then L of (P|Q) = L L^T, then L^-1 (cuSOLVER, column-major lower)
     double *d_B;       // nocc x nvir x naux: (oa|P), then B = L^-1 (oa|P)
     double *d_gamma3;  // nact x nvir x naux: Gh, then Gamma = L^-T Gh
     double *d_gamma2;  // naux x naux: gamma_PQ
@@ -107,7 +107,10 @@ struct DeviceData {
 
     double *d_solver_work;
     int solver_lwork;
-    int *d_info;
+    void *d_trtri_work;              // workspace of the triangular inverse (cusolverDnXtrtri)
+    size_t trtri_device_bytes;
+    std::vector<char> h_trtri_work;
+    int *d_info;  // 2: Cholesky factorization, triangular inverse
     cublasHandle_t cublas;
     cusolverDnHandle_t cusolver;
     // Blocking streams (cudaStreamCreate): they synchronize with the legacy default stream
