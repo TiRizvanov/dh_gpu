@@ -5,33 +5,52 @@
 
 constexpr int THREADS_PER_BLOCK = 256;
 
-// One thread per (a, j, b) for the current occupied i, V[a][j][b] = (ia|jb):
+// Amplitudes of the current occupied i from V[a][j][b] = (ia|jb):
 //   t[a][j][b]  = V[a][j][b] / D,   D = e_i + e_j - e_a - e_b
 //   Tt[a][j][b] = (c_os + c_ss) t[a][j][b] - c_ss t[b][j][a]
-// and E_os += V t, E_ss += V (t - t^T). t[b][j][a] has the same
-// denominator, so it comes from V[b][j][a] directly. That read is strided by
-// nact * nvir between neighboring threads.
+// and E_os += V t, E_ss += V (t - t^T). t[b][j][a] has the same denominator,
+// so it comes from V[b][j][a] directly. A block takes a TILE x TILE tile of
+// (a, b) for one j and stages the transposed tile V[b][j][a] in shared memory,
+// so that every global read and write runs along b (or a) and is coalesced.
+constexpr int TILE = 32;
+constexpr int TILE_THREADS = 256;  // TILE columns x 8 rows; each thread takes TILE / 8 rows
+
 __global__ void amplitudes_kernel(const double *__restrict__ V, const double *__restrict__ e_act,
                                   const double *__restrict__ e_vir, double e_i, int nact, int nvir, double c_os,
                                   double c_ss, double *__restrict__ amp, double *__restrict__ amp_t, double *energy)
 {
-    const size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    __shared__ double v_swap[TILE][TILE + 1];  // +1: no bank conflicts on the transposed read
+    const int col = threadIdx.x % TILE;
+    const int row0 = threadIdx.x / TILE;
+    constexpr int ROW_STEP = TILE_THREADS / TILE;
+    const int j = blockIdx.z;
+    const int a0 = blockIdx.y * TILE;
+    const int b0 = blockIdx.x * TILE;
+
+    // v_swap[r][c] = V[b0 + r][j][a0 + c], read along a.
+    for (int r = row0; r < TILE; r += ROW_STEP) {
+        const int b = b0 + r;
+        const int a = a0 + col;
+        v_swap[r][col] = (b < nvir && a < nvir) ? V[((size_t)b * nact + j) * nvir + a] : 0.0;
+    }
+    __syncthreads();
+
     double e_os = 0.0;
     double e_ss = 0.0;
-    if (idx < (size_t)nvir * nact * nvir) {
-        const int b = (int)(idx % nvir);
-        const size_t aj = idx / nvir;
-        const int j = (int)(aj % nact);
-        const int a = (int)(aj / nact);
-        const double v = V[idx];
-        const double v_swap = V[((size_t)b * nact + j) * nvir + a];
-        const double denom = e_i + e_act[j] - e_vir[a] - e_vir[b];
-        const double t_ab = v / denom;
-        const double t_ba = v_swap / denom;
-        amp[idx] = t_ab;
-        amp_t[idx] = (c_os + c_ss) * t_ab - c_ss * t_ba;
-        e_os = v * t_ab;
-        e_ss = v * (t_ab - t_ba);
+    const int b = b0 + col;
+    for (int r = row0; r < TILE; r += ROW_STEP) {
+        const int a = a0 + r;
+        if (a < nvir && b < nvir) {
+            const size_t idx = ((size_t)a * nact + j) * nvir + b;
+            const double v = V[idx];
+            const double denom = e_i + e_act[j] - e_vir[a] - e_vir[b];
+            const double t_ab = v / denom;
+            const double t_ba = v_swap[col][r] / denom;  // V[b][j][a] / D
+            amp[idx] = t_ab;
+            amp_t[idx] = (c_os + c_ss) * t_ab - c_ss * t_ba;
+            e_os += v * t_ab;
+            e_ss += v * (t_ab - t_ba);
+        }
     }
     e_os = block_sum(e_os);
     e_ss = block_sum(e_ss);
@@ -43,11 +62,11 @@ __global__ void amplitudes_kernel(const double *__restrict__ V, const double *__
 
 void amplitudes_gpu(const DeviceData &gpu, double e_i)
 {
-    const size_t n = (size_t)gpu.nvir * gpu.nact * gpu.nvir;
-    const int blocks = (int)((n + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK);
-    amplitudes_kernel<<<blocks, THREADS_PER_BLOCK>>>(gpu.d_V, gpu.d_mo_energy + gpu.nfrozen, gpu.d_mo_energy + gpu.nocc,
-                                                     e_i, gpu.nact, gpu.nvir, gpu.c_os, gpu.c_ss, gpu.d_amp,
-                                                     gpu.d_amp_t, gpu.d_energy);
+    const int tiles = (gpu.nvir + TILE - 1) / TILE;
+    const dim3 blocks(tiles, tiles, gpu.nact);
+    amplitudes_kernel<<<blocks, TILE_THREADS>>>(gpu.d_V, gpu.d_mo_energy + gpu.nfrozen, gpu.d_mo_energy + gpu.nocc, e_i,
+                                                gpu.nact, gpu.nvir, gpu.c_os, gpu.c_ss, gpu.d_amp, gpu.d_amp_t,
+                                                gpu.d_energy);
     CUDA_CHECK(cudaGetLastError());
 }
 
