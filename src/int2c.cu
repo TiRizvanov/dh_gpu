@@ -1,0 +1,137 @@
+// Two-center integrals of the auxiliary basis on the GPU:
+//   metric:  J[P][Q] = (P|Q)
+//   deriv2c: grad += -2 sum_PQ gamma_PQ d(P|Q)
+// One thread per ordered pair of auxiliary shells (c, d): blockIdx.y picks c
+// among the shells of angular momentum LC, the threads of a block take
+// consecutive shells d of angular momentum LD. One launch per (LC, LD). The
+// metric is small (naux^2), so both orders of every pair are computed.
+
+#include <algorithm>
+
+#include "dh_gpu.h"
+#include "integrals.h"
+
+constexpr int AUX_SHELLS_PER_BLOCK = 64;
+constexpr int MAX_GRID_DIM_Y = 65535;
+
+template <int LC, int LD>
+__global__ void metric_kernel(const Shell *__restrict__ shells_c, int nc, const Shell *__restrict__ shells_d, int nd,
+                              const double *__restrict__ aux_exponents, const double *__restrict__ aux_coefficients,
+                              int naux, double *__restrict__ J)
+{
+    constexpr int ND = ncart(LD);
+    const int d = blockIdx.x * blockDim.x + threadIdx.x;
+    if (d >= nd)
+        return;
+    const Shell sd = shells_d[d];
+    for (int c = blockIdx.y; c < nc; c += gridDim.y) {
+        const Shell sc = shells_c[c];
+        double out[ncart(LC) * ND];
+        shell_pair_2c<LC, LD>(sc, sd, aux_exponents, aux_coefficients, out);
+        for (int kc = 0; kc < ncart(LC); ++kc)
+            for (int kd = 0; kd < ND; ++kd)
+                J[(size_t)(sc.offset + kc) * naux + sd.offset + kd] = out[kc * ND + kd];
+    }
+}
+
+template <int LC, int LD>
+__global__ void deriv2c_kernel(const Shell *__restrict__ shells_c, int nc, const Shell *__restrict__ shells_d, int nd,
+                               const double *__restrict__ aux_exponents, const double *__restrict__ aux_coefficients,
+                               int naux, const double *__restrict__ gamma2, double *grad)
+{
+    constexpr int ND = ncart(LD);
+    const int d = blockIdx.x * blockDim.x + threadIdx.x;
+    if (d >= nd)
+        return;
+    const Shell sd = shells_d[d];
+    for (int c = blockIdx.y; c < nc; c += gridDim.y) {
+        const Shell sc = shells_c[c];
+        // Two centers on one atom add nothing (translational invariance).
+        if (sc.atom == sd.atom)
+            continue;
+        double G[ncart(LC) * ND];
+        for (int kc = 0; kc < ncart(LC); ++kc)
+            for (int kd = 0; kd < ND; ++kd)
+                G[kc * ND + kd] = gamma2[(size_t)(sc.offset + kc) * naux + sd.offset + kd];
+        double dC[3] = {0.0, 0.0, 0.0};
+        shell_pair_2c_deriv<LC, LD>(sc, sd, aux_exponents, aux_coefficients, G, dC);
+        // d/dD = -d/dC; every ordered pair is visited once.
+        for (int x = 0; x < 3; ++x) {
+            atomicAdd(&grad[3 * sc.atom + x], -2.0 * dC[x]);
+            atomicAdd(&grad[3 * sd.atom + x], 2.0 * dC[x]);
+        }
+    }
+}
+
+// Shells of angular momentum l: first index and count.
+static void l_range(const DeviceData &gpu, int l, int &first, int &count)
+{
+    first = gpu.aux_l_offset[l];
+    count = gpu.aux_l_offset[l + 1] - first;
+}
+
+template <int LC, int LD>
+static void launch_metric(const DeviceData &gpu)
+{
+    int c0, nc, d0, nd;
+    l_range(gpu, LC, c0, nc);
+    l_range(gpu, LD, d0, nd);
+    if (nc == 0 || nd == 0)
+        return;
+    const dim3 threads(AUX_SHELLS_PER_BLOCK);
+    const dim3 blocks((nd + AUX_SHELLS_PER_BLOCK - 1) / AUX_SHELLS_PER_BLOCK, std::min(nc, MAX_GRID_DIM_Y));
+    metric_kernel<LC, LD><<<blocks, threads>>>(gpu.d_aux_shells + c0, nc, gpu.d_aux_shells + d0, nd,
+                                               gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.naux, gpu.d_metric);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+template <int LC, int LD>
+static void launch_deriv2c(const DeviceData &gpu)
+{
+    int c0, nc, d0, nd;
+    l_range(gpu, LC, c0, nc);
+    l_range(gpu, LD, d0, nd);
+    if (nc == 0 || nd == 0)
+        return;
+    const dim3 threads(AUX_SHELLS_PER_BLOCK);
+    const dim3 blocks((nd + AUX_SHELLS_PER_BLOCK - 1) / AUX_SHELLS_PER_BLOCK, std::min(nc, MAX_GRID_DIM_Y));
+    deriv2c_kernel<LC, LD><<<blocks, threads>>>(gpu.d_aux_shells + c0, nc, gpu.d_aux_shells + d0, nd,
+                                                gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.naux, gpu.d_gamma2,
+                                                gpu.d_grad);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+template <int LC>
+static void metric_row(const DeviceData &gpu)
+{
+    static_assert(LMAX_AUX == 3, "add the launches for the new auxiliary angular momenta");
+    launch_metric<LC, 0>(gpu);
+    launch_metric<LC, 1>(gpu);
+    launch_metric<LC, 2>(gpu);
+    launch_metric<LC, 3>(gpu);
+}
+
+template <int LC>
+static void deriv2c_row(const DeviceData &gpu)
+{
+    launch_deriv2c<LC, 0>(gpu);
+    launch_deriv2c<LC, 1>(gpu);
+    launch_deriv2c<LC, 2>(gpu);
+    launch_deriv2c<LC, 3>(gpu);
+}
+
+void metric_gpu(const DeviceData &gpu)
+{
+    metric_row<0>(gpu);
+    metric_row<1>(gpu);
+    metric_row<2>(gpu);
+    metric_row<3>(gpu);
+}
+
+void deriv2c_gpu(const DeviceData &gpu)
+{
+    deriv2c_row<0>(gpu);
+    deriv2c_row<1>(gpu);
+    deriv2c_row<2>(gpu);
+    deriv2c_row<3>(gpu);
+}

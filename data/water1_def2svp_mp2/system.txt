@@ -1,0 +1,28 @@
+# Written by tools/export_system.py. Units: bohr and hartree.
+# E = e_scf + c_os e_os + c_ss e_ss; pyscf_dfmp2_check = |e_os + e_ss - PySCF DFMP2 e_corr|
+name water1_def2svp_mp2
+basis def2-svp
+auxbasis def2-svp-ri
+method mp2
+xc none
+c_os 1
+c_ss 1
+natoms 3
+nao 25
+naux 85
+nmo 25
+nocc 5
+nfrozen 1
+nshells 12
+naux_shells 28
+e_scf -75.962219754991
+e_os -0.152325343188131
+e_ss -0.051069448213592
+e_pt2 -0.203394791401724
+e_total -76.165614546393
+pyscf_dfmp2_check 1.166e-15
+full_gradient 1
+pyscf_version 2.14.0
+atom 8 0 0 0.22166487441148175
+atom 1 0 1.4309006215206648 -0.886659497645927
+atom 1 0 -1.4309006215206648 -0.886659497645927

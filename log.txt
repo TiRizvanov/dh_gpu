@@ -1,0 +1,3 @@
+# Optimization log, one entry per version, newest last (README.md, "Workflow").
+# The first two entries are the CPU reference (make dh_cpu, GPU node,
+# all threads) and GPU v1 (make), both measured on a V100 node.

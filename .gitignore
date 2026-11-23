@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.DS_Store
+dh_gpu
+dh_gpu_debug
+dh_cpu
+make.out
+*.out
+reports/
+out/
