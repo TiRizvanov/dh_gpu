@@ -99,3 +99,10 @@ references: CUDA C++ Programming Guide, local memory (allocated for the maximum 
 RESULT water8_def2svp_b2plyp total_ms=51.193 pair_loop_ms=26.246 int3c_ms=5.008 deriv3c_ms=9.607 max_err=2.52e-13 PASS
 RESULT water16_def2svp_b2plyp total_ms=586.908 pair_loop_ms=450.869 int3c_ms=16.652 deriv3c_ms=35.590 max_err=5.50e-13 PASS
 v12 in the same job (gpu2): water16 584.414 -> 586.908 ms, water8 50.204 -> 51.193 ms, noise (the timed code is the same); water32 now keeps 1.33 GB free and plans 2 batches of up to 2710 functions (RESULT water32_def2svp_b2plyp total_ms=15210.824 pair_loop_ms=13625.913 max_err=1.64e-12 PASS); every system in data/ including water24 and water32 PASS; compute-sanitizer racecheck, memcheck (leak check) and initcheck clean; kept
+
+commit 989fe66
+v13: the auxiliary batches are cut from the last shell backwards, so every batch but the first is full and the first takes the remainder; the gradient pass reuses the last batch of the B pass (v3), so the recomputed batches are as small as they can be: water32 on a 32 GB V100 was split 2710 + 10 functions by the fix entry and recomputed the 2710, now 10 + 2710 (own analysis of the water32 run)
+references: v3 and fix entries of this log; docs/problem.md (batches)
+RESULT water16_def2svp_b2plyp total_ms=583.674 pair_loop_ms=449.710 int3c_ms=16.182 deriv3c_ms=35.046 max_err=5.52e-13 PASS
+RESULT water32_def2svp_b2plyp total_ms=15175.274 pair_loop_ms=13818.526 int3c_ms=88.673 deriv3c_ms=147.685 max_err=1.64e-12 PASS
+fix entry in the same job (gpu2): water32 3c integrals of the gradient pass 92.205 -> 0.287 ms, transforms of the gradient pass 490.782 -> 413.284 ms, about 190 ms less work, but the total only 15253.563 -> 15175.274 ms because the pair loop of the same build varies by 0.8 percent between runs at this size (13702 vs 13819 ms); water16 is one batch and unchanged (584.057 -> 583.674 ms); make test (one batch and many) passes; compute-sanitizer racecheck, memcheck (leak check) and initcheck clean; every system PASS; kept
