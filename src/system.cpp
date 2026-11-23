@@ -216,11 +216,14 @@ PairData make_pair_data(const System &sys, double threshold)
     }
 
     // Order the shell pairs by class (ss, ps, pp, ds, dp, dd) so that each
-    // class is one contiguous range with its own kernel instance. The sort is
-    // stable; the primitive pairs stay where they are.
+    // class is one contiguous range with its own kernel instance, and inside a
+    // class by primitive count, so that the pairs one GPU warp takes together
+    // have loops of similar length. The sort is stable; the primitive pairs
+    // stay where they are.
     auto class_of = [&sys](const ShellPair &pair) { return pair_class(sys.shells[pair.i].l, sys.shells[pair.j].l); };
-    std::stable_sort(data.pairs.begin(), data.pairs.end(),
-                     [&class_of](const ShellPair &a, const ShellPair &b) { return class_of(a) < class_of(b); });
+    std::stable_sort(data.pairs.begin(), data.pairs.end(), [&class_of](const ShellPair &a, const ShellPair &b) {
+        return class_of(a) != class_of(b) ? class_of(a) < class_of(b) : a.nprim > b.nprim;
+    });
     for (const ShellPair &pair : data.pairs)
         ++data.class_offset[class_of(pair) + 1];
     for (int c = 0; c < NPAIR_CLASSES; ++c)

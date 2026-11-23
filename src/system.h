@@ -61,7 +61,8 @@ void load_system(const std::string &dir, System &sys);
 
 // Orbital shell pairs with their precomputed primitive pairs. Primitive pairs
 // below the threshold are dropped, and so are shell pairs left with none.
-// Pairs hold the higher-l shell first and are ordered by class: class c is
+// Pairs hold the higher-l shell first and are ordered by class, then by
+// decreasing primitive count: class c is
 // pairs[class_offset[c] .. class_offset[c + 1] - 1].
 struct PairData {
     std::vector<ShellPair> pairs;
