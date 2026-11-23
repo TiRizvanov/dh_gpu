@@ -292,21 +292,27 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
             naux);
     timer.end();
 
-    // 6, 7, 8. Gradient pass: the integrals of each batch again, contracted with Gamma.
-    for (const AuxBatch &batch : batches) {
-        const int np = batch.p1 - batch.p0;
-        timer.begin(STEP_INT3C_GRAD);
-        int3c_batch_gpu(gpu, batch);
-        timer.end();
+    // 6, 7, 8. Gradient pass: the integrals of each batch again, contracted with Gamma. The batches
+    // run in reverse order: the first is the last of the B pass, whose integrals (A3) and
+    // half-transformed integrals (T1) are still on the GPU. With one batch nothing is recomputed.
+    for (auto batch = batches.rbegin(); batch != batches.rend(); ++batch) {
+        const int np = batch->p1 - batch->p0;
+        const bool recompute = batch != batches.rbegin();
+        if (recompute) {
+            timer.begin(STEP_INT3C_GRAD);
+            int3c_batch_gpu(gpu, *batch);
+            timer.end();
+        }
 
         timer.begin(STEP_TRANSFORM_GRAD);
         // Gb[i][a][p] = Gamma^(p0 + p)_ia
-        CUDA_CHECK(cudaMemcpy2D(gpu.d_Gb, (size_t)np * sizeof(double), gpu.d_gamma3 + batch.p0,
+        CUDA_CHECK(cudaMemcpy2D(gpu.d_Gb, (size_t)np * sizeof(double), gpu.d_gamma3 + batch->p0,
                                 (size_t)naux * sizeof(double), (size_t)np * sizeof(double), (size_t)nact * nvir,
                                 cudaMemcpyDeviceToDevice));
         // X[mu][i] += sum_(a p) (mu a|P) Gamma^P_ia
-        gemm_rm_batched(cublas, true, false, nvir, np, nao, 1.0, d_c_vir, nmo, 0, gpu.d_A3, np, (long long)nao * np,
-                        0.0, gpu.d_T1, np, (long long)nvir * np, nao);
+        if (recompute)
+            gemm_rm_batched(cublas, true, false, nvir, np, nao, 1.0, d_c_vir, nmo, 0, gpu.d_A3, np,
+                            (long long)nao * np, 0.0, gpu.d_T1, np, (long long)nvir * np, nao);
         gemm_rm(cublas, false, true, nao, nact, nvir * np, 1.0, gpu.d_T1, nvir * np, gpu.d_Gb, nvir * np, 1.0, gpu.d_X,
                 nact);
         // Z[mu][a] += sum_(i p) (mu i|P) Gamma^P_ia
@@ -323,7 +329,7 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
         timer.end();
 
         timer.begin(STEP_DERIV_3C);
-        deriv3c_batch_gpu(gpu, batch);
+        deriv3c_batch_gpu(gpu, *batch);
         timer.end();
     }
 

@@ -28,6 +28,11 @@ is gone. With one batch, keep `A` and `T1` from the B pass, write
 product of step 7. It costs one more `nao x nao x naux` buffer (1.74 GB for
 `water16`) and removes the cost of step 6 entirely.
 
+Done in v3 (log.txt) without the extra buffer: `A` is read for the last time
+by the product that forms `(mu i|P)`, before `Gamma[mu][nu][p]` overwrites it.
+The gradient pass runs the batches in reverse order, so with many batches the
+last one of the B pass is reused as well.
+
 ## 2. Unroll the small integral classes
 
 The lesson of sgX (log entries v2b and v2c there): with the angular momenta
