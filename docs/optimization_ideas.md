@@ -159,8 +159,8 @@ Status: done as an opt-in flag, `dh_gpu --mixed` (log.txt "decision B"):
 FP32 `V` and `Gh` products, without a correction step, everything else FP64.
 FP64 stays the default with its `1e-8` check. The pair loop is 1.5x to 1.7x
 faster on the V100 and the total 1.35x (water16) to 1.6x (water32); `E_PT2`
-moves by 1.5e-7 and 7.6e-7 hartree and the complete water16 gradient by
-3.2e-9 hartree/bohr.
+moves by 1.5e-7 and 7.6e-7 hartree and the complete gradient by 3.2e-9
+(water16) and 7.3e-9 hartree/bohr (water32).
 
 ## Suggested order
 

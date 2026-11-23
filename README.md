@@ -87,7 +87,7 @@ region; the drivers stop at the first FAIL and return a non-zero exit code.
 `dh_gpu --mixed` (opt-in) forms the `V` and `Gh` products of the pair loop in
 FP32 and everything else in FP64; it misses the `1e-8` check by design, so run
 it with an explicit `--tol` (on water16 the outputs move by up to 6e-7, the
-complete gradient by 3e-9 hartree/bohr; log.txt "decision B"). FP64 is the
+complete gradient by 3e-9 hartree/bohr, 7e-9 on water32; log.txt "decision B"). FP64 is the
 default and unchanged.
 
 ## Layout
