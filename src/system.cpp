@@ -247,23 +247,25 @@ void print_pair_data(const PairData &data)
 
 std::vector<AuxBatch> plan_aux_batches(const System &sys, int max_functions)
 {
+    // Batches are cut from the last shell backwards, so every batch is as full
+    // as the shells allow except the first one, which takes the remainder.
     std::vector<AuxBatch> batches;
-    const int nshells = (int)sys.aux_shells.size();
-    int begin = 0;
-    while (begin < nshells) {
+    int end = (int)sys.aux_shells.size();
+    while (end > 0) {
         AuxBatch batch;
-        batch.shell_begin = begin;
-        batch.p0 = sys.aux_shells[begin].offset;
-        int end = begin + 1;
-        while (end < nshells && sys.aux_shells[end].offset + ncart(sys.aux_shells[end].l) - batch.p0 <= max_functions)
-            ++end;
         batch.shell_end = end;
         batch.p1 = sys.aux_shells[end - 1].offset + ncart(sys.aux_shells[end - 1].l);
+        int begin = end - 1;
+        while (begin > 0 && batch.p1 - sys.aux_shells[begin - 1].offset <= max_functions)
+            --begin;
+        batch.shell_begin = begin;
+        batch.p0 = sys.aux_shells[begin].offset;
         // Shells are sorted by l, so each l is one contiguous range of the batch.
         for (int l = 0; l <= LMAX_AUX + 1; ++l)
             batch.l_offset[l] = std::min(std::max(sys.aux_l_offset[l], begin), end);
         batches.push_back(batch);
-        begin = end;
+        end = begin;
     }
+    std::reverse(batches.begin(), batches.end());
     return batches;
 }
