@@ -89,6 +89,8 @@ struct AuxBatch {
     int l_offset[LMAX_AUX + 2];
 };
 
-// Splits the auxiliary shells into batches of at most max_functions functions
-// (at least one shell per batch).
+// Splits the auxiliary shells into the fewest batches of at most max_functions
+// functions (at least one shell per batch), the remainder in the first batch:
+// dh_gpu reuses the last batch of the B pass in the gradient pass, so the
+// batches it recomputes are as small as they can be.
 std::vector<AuxBatch> plan_aux_batches(const System &sys, int max_functions);
