@@ -106,3 +106,10 @@ references: v3 and fix entries of this log; docs/problem.md (batches)
 RESULT water16_def2svp_b2plyp total_ms=583.674 pair_loop_ms=449.710 int3c_ms=16.182 deriv3c_ms=35.046 max_err=5.52e-13 PASS
 RESULT water32_def2svp_b2plyp total_ms=15175.274 pair_loop_ms=13818.526 int3c_ms=88.673 deriv3c_ms=147.685 max_err=1.64e-12 PASS
 fix entry in the same job (gpu2): water32 3c integrals of the gradient pass 92.205 -> 0.287 ms, transforms of the gradient pass 490.782 -> 413.284 ms, about 190 ms less work, but the total only 15253.563 -> 15175.274 ms because the pair loop of the same build varies by 0.8 percent between runs at this size (13702 vs 13819 ms); water16 is one batch and unchanged (584.057 -> 583.674 ms); make test (one batch and many) passes; compute-sanitizer racecheck, memcheck (leak check) and initcheck clean; every system PASS; kept
+
+commit 65f16ee (branch v14-explicit-inverse, not merged)
+v14 (not kept): invert the Cholesky factor in place in step 1 (cusolverDnXtrtri) and replace the triangular solves of steps 3 and 5 with in-place triangular products (cublasDtrmm), which a micro-benchmark at water16 sizes timed at 12.1 instead of 16.5 ms for the 47 GFLOP of step 3 (tools/microbench/triangular_solves.cu, in this commit)
+references: cuSOLVER documentation (cusolverDnXtrtri); cuBLAS documentation (cublasDtrmm in place, cublasDtrsm)
+RESULT water8_def2svp_b2plyp total_ms=51.407 pair_loop_ms=26.451 int3c_ms=4.844 deriv3c_ms=9.286 max_err=2.52e-13 PASS
+RESULT water16_def2svp_b2plyp total_ms=580.532 pair_loop_ms=448.059 int3c_ms=16.046 deriv3c_ms=35.787 max_err=5.50e-13 PASS
+v13 in the same job (gpu2): water16 step 3 29.400 -> 24.858 ms and step 5 24.003 -> 22.087 ms, but the inverse costs 3.9 ms (step 1 1.887 -> 5.832 ms, about 0.2 TFLOP/s), so the total is 585.101 -> 580.532 ms (1.008x); water8 50.266 -> 51.407 ms (slower, the inverse dominates); water32 15078.108 -> 15101.916 ms (step 3 -38 ms, step 5 -8 ms, step 1 +12 ms, inside the run-to-run spread of the pair loop); not kept: under 1 percent on water16 and slower on water8; correct (every system PASS, max_err unchanged, compute-sanitizer clean)
