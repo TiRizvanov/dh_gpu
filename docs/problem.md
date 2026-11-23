@@ -61,6 +61,7 @@ for each auxiliary batch (range of P):
      t = V / (e_i + e_j - e_a - e_b), Tt = (c_os + c_ss) t - c_ss t^T, E_os, E_ss
      Gh[i] = Tt B;  P_vir += 2 Tt t^T;  P_occ += -2 Tt t^T (other index order)
 5. Gamma = L^-T Gh, c = L^-T B, gamma = Gamma^T c       triangular solves, a matrix product
+                                                       (dh_gpu: gamma = (Gamma^T B) L^-1)
 for each auxiliary batch:
 6.   A[mu][nu][p] = (mu nu|P) again                    three-center integrals (kernel)
 7.   X += ..., Z += ..., Gamma[mu][nu][p] = C C Gamma   matrix products

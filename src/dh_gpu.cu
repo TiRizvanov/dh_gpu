@@ -285,15 +285,17 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
                              gpu.d_ones, 1, &zero, gpu.d_p_occ, 1));
     timer.end();
 
-    // 5. Raw auxiliary basis: Gamma = L^-T Gh and c = L^-T B (active rows, in
-    // place), then gamma_PQ = sum_ia Gamma^P_ia c^Q_ia.
+    // 5. Raw auxiliary basis: Gamma = L^-T Gh, and gamma_PQ = sum_ia Gamma^P_ia c^Q_ia with the
+    // fitting coefficients c = L^-T B, so gamma = (Gamma^T B) L^-1: a solve with naux right-hand
+    // sides instead of one with nact * nvir. Each row of the row-major gamma, read column-major as
+    // a column, is x <- L^-T x like the rows of Gamma.
     timer.begin(STEP_BACK_TRANSFORM);
     CUBLAS_CHECK(cublasDtrsm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, naux,
                              nact * nvir, &one, gpu.d_metric, naux, gpu.d_gamma3, naux));
-    CUBLAS_CHECK(cublasDtrsm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, naux,
-                             nact * nvir, &one, gpu.d_metric, naux, d_b_act, naux));
     gemm_rm(cublas, true, false, naux, naux, nact * nvir, 1.0, gpu.d_gamma3, naux, d_b_act, naux, 0.0, gpu.d_gamma2,
             naux);
+    CUBLAS_CHECK(cublasDtrsm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, naux,
+                             naux, &one, gpu.d_metric, naux, gpu.d_gamma2, naux));
     timer.end();
 
     // 6, 7, 8. Gradient pass: the integrals of each batch again, contracted with Gamma. The batches
