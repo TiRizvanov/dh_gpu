@@ -48,12 +48,16 @@ HOST_DEVICE inline void contract_ket(int kx, int ky, int kz, const double Ec[LE 
     }
 }
 
-// sum_tuv E^{ab}_tuv W_tuv for one function pair, a = (ax, ay, az) on the
-// first shell and b on the second, from the stored tables of class (LA, LB).
-// ax may be LA + 1 (derivative), so W must hold orders up to ax + ay + az + LB.
+// sum_tuv E^{ab}_tuv W_{t+sx, u+sy, v+sz} for one function pair, a = (ax, ay,
+// az) on the first shell and b on the second, from the stored tables of class
+// (LA, LB). The shift s raises the Hermite indices (a derivative with respect
+// to a center of the ket, see shell_triple_3c_deriv); ax may be LA + 1 (a
+// derivative with respect to A). W must hold orders up to
+// ax + ay + az + LB + sx + sy + sz.
 template <int LA, int LB>
 HOST_DEVICE inline double contract_bra(const double *Ex, const double *Ey, const double *Ez, int ax, int ay,
-                                       int az, int bx, int by, int bz, const double *W)
+                                       int az, int bx, int by, int bz, const double *W, int sx = 0, int sy = 0,
+                                       int sz = 0)
 {
     const double *ex = Ex + hermite_table_index(LA, LB, ax, bx, 0);
     const double *ey = Ey + hermite_table_index(LA, LB, ay, by, 0);
@@ -63,22 +67,23 @@ HOST_DEVICE inline double contract_bra(const double *Ex, const double *Ey, const
         for (int u = 0; u <= ay + by; ++u) {
             const double exy = ex[t] * ey[u];
             for (int v = 0; v <= az + bz; ++v)
-                sum += exy * ez[v] * W[hermite_index(t, u, v)];
+                sum += exy * ez[v] * W[hermite_index(t + sx, u + sy, v + sz)];
         }
     }
     return sum;
 }
 
-// sum_tuv Ec[cx][t] Ec[cy][u] Ec[cz][v] W_tuv: an auxiliary Gaussian as the bra.
+// sum_tuv Ec[cx][t] Ec[cy][u] Ec[cz][v] W_{t+sx, u+sy, v+sz}: an auxiliary
+// Gaussian as the bra, with the Hermite shift of contract_bra.
 template <int LE>
 HOST_DEVICE inline double contract_center(const double Ec[LE + 1][LE + 1], int cx, int cy, int cz,
-                                          const double *W)
+                                          const double *W, int sx = 0, int sy = 0, int sz = 0)
 {
     double sum = 0.0;
     for (int t = cx; t >= 0; t -= 2)
         for (int u = cy; u >= 0; u -= 2)
             for (int v = cz; v >= 0; v -= 2)
-                sum += Ec[cx][t] * Ec[cy][u] * Ec[cz][v] * W[hermite_index(t, u, v)];
+                sum += Ec[cx][t] * Ec[cy][u] * Ec[cz][v] * W[hermite_index(t + sx, u + sy, v + sz)];
     return sum;
 }
 
@@ -145,8 +150,12 @@ HOST_DEVICE inline void shell_triple_3c(const PrimPair *prims, int nprim, const 
 // with A the center of the first orbital shell and C the auxiliary center;
 // the derivative with respect to the second orbital center is -dA - dC
 // (translational invariance). For a Gaussian x_A^l exp(-alpha x_A^2),
-//   d/dA_x = 2 alpha (l + 1 in x) - l_x (l - 1 in x),
-// and likewise for the auxiliary function with its exponent gamma.
+//   d/dA_x = 2 alpha (l + 1 in x) - l_x (l - 1 in x).
+// The auxiliary function is a sum of Hermite Gaussians about C whose
+// coefficients do not depend on C, and R depends on C through P - C, so
+//   d(ab|k)/dC_x = -pref sum_tuv E^{ab}_tuv W^k_{t+1,u,v}
+// with W^k the ket integrals of contract_ket. One W^k of order LAB + 1 per
+// component serves both derivatives.
 template <int LA, int LB, int LC>
 HOST_DEVICE inline void shell_triple_3c_deriv(const PrimPair *prims, int nprim, const double *hermite_E,
                                               const Shell &aux, const double *aux_exponents,
@@ -170,26 +179,14 @@ HOST_DEVICE inline void shell_triple_3c_deriv(const PrimPair *prims, int nprim, 
                                 aux_coefficients[aux.prim_offset + ic];
             double R[hermite_count(LAB + LC + 1)];
             hermite_coulomb<LAB + LC + 1>(pp.p * gamma / pq, pc, R);
-            double Ec[LC + 2][LC + 2];
-            hermite_center_table<LC + 1>(gamma, Ec);
+            double Ec[LC + 1][LC + 1];
+            hermite_center_table<LC>(gamma, Ec);
 
             int k = 0;
             for (int kx = LC; kx >= 0; --kx) {
                 for (int ky = LC - kx; ky >= 0; --ky) {
-                    const int kc[3] = {kx, ky, LC - kx - ky};
-                    // Ket integrals of component k up to order LAB + 1 (shift of a),
-                    // and of k + 1_d and k - 1_d up to order LAB (shift of k).
-                    double W0[hermite_count(LAB + 1)];
-                    contract_ket<LAB + 1, LC + 1>(kc[0], kc[1], kc[2], Ec, R, W0);
-                    double Wup[3][hermite_count(LAB)];
-                    double Wdown[3][hermite_count(LAB)];
-                    for (int d = 0; d < 3; ++d) {
-                        contract_ket<LAB, LC + 1>(kc[0] + (d == 0), kc[1] + (d == 1), kc[2] + (d == 2), Ec, R,
-                                                  Wup[d]);
-                        if (kc[d] > 0)
-                            contract_ket<LAB, LC + 1>(kc[0] - (d == 0), kc[1] - (d == 1), kc[2] - (d == 2), Ec,
-                                                      R, Wdown[d]);
-                    }
+                    double W[hermite_count(LAB + 1)];
+                    contract_ket<LAB + 1, LC>(kx, ky, LC - kx - ky, Ec, R, W);
 
                     int ab = 0;
                     for (int ax = LA; ax >= 0; --ax) {
@@ -203,21 +200,15 @@ HOST_DEVICE inline void shell_triple_3c_deriv(const PrimPair *prims, int nprim, 
                                     for (int d = 0; d < 3; ++d) {
                                         const double up = contract_bra<LA, LB>(
                                             Ex, Ey, Ez, ac[0] + (d == 0), ac[1] + (d == 1), ac[2] + (d == 2),
-                                            bx, by, bz, W0);
+                                            bx, by, bz, W);
                                         const double down = ac[d] > 0
                                             ? contract_bra<LA, LB>(Ex, Ey, Ez, ac[0] - (d == 0),
                                                                    ac[1] - (d == 1), ac[2] - (d == 2), bx, by,
-                                                                   bz, W0)
+                                                                   bz, W)
                                             : 0.0;
                                         dA[d] += g * (2.0 * pp.alpha * up - ac[d] * down);
-
-                                        const double kup = contract_bra<LA, LB>(Ex, Ey, Ez, ac[0], ac[1], ac[2],
-                                                                                bx, by, bz, Wup[d]);
-                                        const double kdown = kc[d] > 0
-                                            ? contract_bra<LA, LB>(Ex, Ey, Ez, ac[0], ac[1], ac[2], bx, by, bz,
-                                                                   Wdown[d])
-                                            : 0.0;
-                                        dC[d] += g * (2.0 * gamma * kup - kc[d] * kdown);
+                                        dC[d] -= g * contract_bra<LA, LB>(Ex, Ey, Ez, ac[0], ac[1], ac[2], bx, by,
+                                                                          bz, W, d == 0, d == 1, d == 2);
                                     }
                                 }
                             }
@@ -275,6 +266,9 @@ HOST_DEVICE inline void shell_pair_2c(const Shell &sc, const Shell &sd, const do
 
 // dC[x] += sum_{kc kd} G[kc * ncart(LD) + kd] d(c|d)/dC_x, C the center of
 // the first shell; the derivative with respect to the second center is -dC.
+// As in shell_triple_3c_deriv, d/dC_x raises the Hermite x index of the
+// first function by one; R depends on C through C - D, so
+//   d(c|d)/dC_x = pref sum_tuv Ec_tuv W_{t+1,u,v}.
 template <int LC, int LD>
 HOST_DEVICE inline void shell_pair_2c_deriv(const Shell &sc, const Shell &sd, const double *aux_exponents,
                                             const double *aux_coefficients, const double *G, double dC[3])
@@ -284,8 +278,8 @@ HOST_DEVICE inline void shell_pair_2c_deriv(const Shell &sc, const Shell &sd, co
 
     for (int ic = 0; ic < sc.nprim; ++ic) {
         const double gc = aux_exponents[sc.prim_offset + ic];
-        double Ec[LC + 2][LC + 2];
-        hermite_center_table<LC + 1>(gc, Ec);
+        double Ec[LC + 1][LC + 1];
+        hermite_center_table<LC>(gc, Ec);
         for (int id = 0; id < sd.nprim; ++id) {
             const double gd = aux_exponents[sd.prim_offset + id];
             const double pq = gc + gd;
@@ -304,18 +298,10 @@ HOST_DEVICE inline void shell_pair_2c_deriv(const Shell &sc, const Shell &sd, co
                     int kc = 0;
                     for (int cx = LC; cx >= 0; --cx) {
                         for (int cy = LC - cx; cy >= 0; --cy) {
-                            const int c[3] = {cx, cy, LC - cx - cy};
                             const double g = pref * G[kc * ND + kd];
                             ++kc;
-                            for (int d = 0; d < 3; ++d) {
-                                const double up = contract_center<LC + 1>(Ec, c[0] + (d == 0), c[1] + (d == 1),
-                                                                          c[2] + (d == 2), W);
-                                const double down = c[d] > 0
-                                    ? contract_center<LC + 1>(Ec, c[0] - (d == 0), c[1] - (d == 1),
-                                                              c[2] - (d == 2), W)
-                                    : 0.0;
-                                dC[d] += g * (2.0 * gc * up - c[d] * down);
-                            }
+                            for (int d = 0; d < 3; ++d)
+                                dC[d] += g * contract_center<LC>(Ec, cx, cy, LC - cx - cy, W, d == 0, d == 1, d == 2);
                         }
                     }
                     ++kd;
