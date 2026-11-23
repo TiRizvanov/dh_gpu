@@ -5,7 +5,8 @@
 // deriv3c is the kernel to optimize (docs/problem.md).
 //
 // Mapping: one thread per (orbital shell pair, auxiliary shell) task, one
-// launch per class (l_i, l_j, l_P), one warp per block. The auxiliary shells
+// launch per class (l_i, l_j, l_P), one warp per block. The class launches run
+// concurrently on the class streams (dh_gpu.h). The auxiliary shells
 // of angular momentum l_P in the batch are cut into segments of seg
 // consecutive shells (32, or 16 or 8 when the batch has few of them, as for
 // the 16 f shells of water16), and a warp takes 32 / seg shell pairs times one
@@ -149,7 +150,7 @@ static bool launch_shape(int npairs, int nshells, dim3 &blocks, dim3 &threads, i
 }
 
 template <int LA, int LB, int LC>
-static void launch_int3c(const DeviceData &gpu, const AuxBatch &batch)
+static void launch_int3c(const DeviceData &gpu, const AuxBatch &batch, int &launch)
 {
     const int pair0 = gpu.class_offset[pair_class(LA, LB)];
     const int npairs = gpu.class_offset[pair_class(LA, LB) + 1] - pair0;
@@ -159,15 +160,14 @@ static void launch_int3c(const DeviceData &gpu, const AuxBatch &batch)
     int seg;
     if (!launch_shape(npairs, nshells, blocks, threads, seg))
         return;
-    int3c_kernel<LA, LB, LC><<<blocks, threads>>>(gpu.d_shells, gpu.d_pairs + pair0, npairs, gpu.d_prims,
-                                                  gpu.d_hermite_E, gpu.d_aux_shells + shell0, nshells,
-                                                  gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.nao, batch.p0,
-                                                  batch.p1 - batch.p0, seg, gpu.d_A3);
+    int3c_kernel<LA, LB, LC><<<blocks, threads, 0, next_class_stream(gpu, launch)>>>(
+        gpu.d_shells, gpu.d_pairs + pair0, npairs, gpu.d_prims, gpu.d_hermite_E, gpu.d_aux_shells + shell0, nshells,
+        gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.nao, batch.p0, batch.p1 - batch.p0, seg, gpu.d_A3);
     CUDA_CHECK(cudaGetLastError());
 }
 
 template <int LA, int LB, int LC>
-static void launch_deriv3c(const DeviceData &gpu, const AuxBatch &batch)
+static void launch_deriv3c(const DeviceData &gpu, const AuxBatch &batch, int &launch)
 {
     const int pair0 = gpu.class_offset[pair_class(LA, LB)];
     const int npairs = gpu.class_offset[pair_class(LA, LB) + 1] - pair0;
@@ -177,53 +177,57 @@ static void launch_deriv3c(const DeviceData &gpu, const AuxBatch &batch)
     int seg;
     if (!launch_shape(npairs, nshells, blocks, threads, seg))
         return;
-    deriv3c_kernel<LA, LB, LC><<<blocks, threads>>>(gpu.d_shells, gpu.d_pairs + pair0, npairs, gpu.d_prims,
-                                                    gpu.d_hermite_E, gpu.d_aux_shells + shell0, nshells,
-                                                    gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.nao, batch.p0,
-                                                    batch.p1 - batch.p0, seg, gpu.d_A3, gpu.d_grad);
+    deriv3c_kernel<LA, LB, LC><<<blocks, threads, 0, next_class_stream(gpu, launch)>>>(
+        gpu.d_shells, gpu.d_pairs + pair0, npairs, gpu.d_prims, gpu.d_hermite_E, gpu.d_aux_shells + shell0, nshells,
+        gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.nao, batch.p0, batch.p1 - batch.p0, seg, gpu.d_A3,
+        gpu.d_grad);
     CUDA_CHECK(cudaGetLastError());
 }
 
-// All auxiliary angular momenta for one orbital pair class.
-template <int LA, int LB>
-static void int3c_pair_class(const DeviceData &gpu, const AuxBatch &batch)
+// All orbital pair classes for one auxiliary angular momentum, the costly ones
+// first. The callers go from f down to s, so the long f launches start first,
+// each on its own stream.
+template <int LC>
+static void int3c_aux_class(const DeviceData &gpu, const AuxBatch &batch, int &launch)
 {
-    static_assert(LMAX_AUX == 3, "add the launches for the new auxiliary angular momenta");
-    launch_int3c<LA, LB, 0>(gpu, batch);
-    launch_int3c<LA, LB, 1>(gpu, batch);
-    launch_int3c<LA, LB, 2>(gpu, batch);
-    launch_int3c<LA, LB, 3>(gpu, batch);
+    static_assert(LMAX == 2, "add the launches for the new orbital pair classes");
+    launch_int3c<2, 2, LC>(gpu, batch, launch);
+    launch_int3c<2, 1, LC>(gpu, batch, launch);
+    launch_int3c<2, 0, LC>(gpu, batch, launch);
+    launch_int3c<1, 1, LC>(gpu, batch, launch);
+    launch_int3c<1, 0, LC>(gpu, batch, launch);
+    launch_int3c<0, 0, LC>(gpu, batch, launch);
 }
 
-template <int LA, int LB>
-static void deriv3c_pair_class(const DeviceData &gpu, const AuxBatch &batch)
+template <int LC>
+static void deriv3c_aux_class(const DeviceData &gpu, const AuxBatch &batch, int &launch)
 {
-    launch_deriv3c<LA, LB, 0>(gpu, batch);
-    launch_deriv3c<LA, LB, 1>(gpu, batch);
-    launch_deriv3c<LA, LB, 2>(gpu, batch);
-    launch_deriv3c<LA, LB, 3>(gpu, batch);
+    launch_deriv3c<2, 2, LC>(gpu, batch, launch);
+    launch_deriv3c<2, 1, LC>(gpu, batch, launch);
+    launch_deriv3c<2, 0, LC>(gpu, batch, launch);
+    launch_deriv3c<1, 1, LC>(gpu, batch, launch);
+    launch_deriv3c<1, 0, LC>(gpu, batch, launch);
+    launch_deriv3c<0, 0, LC>(gpu, batch, launch);
 }
 
 void int3c_batch_gpu(const DeviceData &gpu, const AuxBatch &batch)
 {
-    static_assert(LMAX == 2, "add the launches for the new orbital pair classes");
+    static_assert(LMAX_AUX == 3, "add the launches for the new auxiliary angular momenta");
     // Screened-out shell pairs are never written: their integrals are zero.
     CUDA_CHECK(cudaMemset(gpu.d_A3, 0, (size_t)gpu.nao * gpu.nao * (batch.p1 - batch.p0) * sizeof(double)));
-    int3c_pair_class<0, 0>(gpu, batch);
-    int3c_pair_class<1, 0>(gpu, batch);
-    int3c_pair_class<1, 1>(gpu, batch);
-    int3c_pair_class<2, 0>(gpu, batch);
-    int3c_pair_class<2, 1>(gpu, batch);
-    int3c_pair_class<2, 2>(gpu, batch);
+    int launch = 0;
+    int3c_aux_class<3>(gpu, batch, launch);
+    int3c_aux_class<2>(gpu, batch, launch);
+    int3c_aux_class<1>(gpu, batch, launch);
+    int3c_aux_class<0>(gpu, batch, launch);
 }
 
 void deriv3c_batch_gpu(const DeviceData &gpu, const AuxBatch &batch)
 {
     // All classes add into the same gradient with atomicAdd, so their order does not matter.
-    deriv3c_pair_class<0, 0>(gpu, batch);
-    deriv3c_pair_class<1, 0>(gpu, batch);
-    deriv3c_pair_class<1, 1>(gpu, batch);
-    deriv3c_pair_class<2, 0>(gpu, batch);
-    deriv3c_pair_class<2, 1>(gpu, batch);
-    deriv3c_pair_class<2, 2>(gpu, batch);
+    int launch = 0;
+    deriv3c_aux_class<3>(gpu, batch, launch);
+    deriv3c_aux_class<2>(gpu, batch, launch);
+    deriv3c_aux_class<1>(gpu, batch, launch);
+    deriv3c_aux_class<0>(gpu, batch, launch);
 }

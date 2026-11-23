@@ -127,6 +127,8 @@ static DeviceData upload_system(const System &sys, const PairData &pair_data, in
 
     CUBLAS_CHECK(cublasCreate(&gpu.cublas));
     CUSOLVER_CHECK(cusolverDnCreate(&gpu.cusolver));
+    for (cudaStream_t &stream : gpu.class_streams)
+        CUDA_CHECK(cudaStreamCreate(&stream));
     CUSOLVER_CHECK(cusolverDnDpotrf_bufferSize(gpu.cusolver, CUBLAS_FILL_MODE_LOWER, gpu.naux, gpu.d_metric,
                                                gpu.naux, &gpu.solver_lwork));
     gpu.d_solver_work = device_doubles(gpu.solver_lwork);
@@ -150,6 +152,8 @@ static void free_device(DeviceData &gpu)
     CUDA_CHECK(cudaFree(gpu.d_info));
     CUBLAS_CHECK(cublasDestroy(gpu.cublas));
     CUSOLVER_CHECK(cusolverDnDestroy(gpu.cusolver));
+    for (cudaStream_t stream : gpu.class_streams)
+        CUDA_CHECK(cudaStreamDestroy(stream));
 }
 
 // GPU time per step from CUDA events on the default stream. A step can be

@@ -3,8 +3,9 @@
 //   deriv2c: grad += -2 sum_PQ gamma_PQ d(P|Q)
 // One thread per ordered pair of auxiliary shells (c, d): blockIdx.y picks c
 // among the shells of angular momentum LC, the threads of a block take
-// consecutive shells d of angular momentum LD. One launch per (LC, LD). The
-// metric is small (naux^2), so both orders of every pair are computed.
+// consecutive shells d of angular momentum LD. One launch per (LC, LD), on the
+// class streams (dh_gpu.h). The metric is small (naux^2), so both orders of
+// every pair are computed.
 
 #include <algorithm>
 
@@ -71,7 +72,7 @@ static void l_range(const DeviceData &gpu, int l, int &first, int &count)
 }
 
 template <int LC, int LD>
-static void launch_metric(const DeviceData &gpu)
+static void launch_metric(const DeviceData &gpu, int &launch)
 {
     int c0, nc, d0, nd;
     l_range(gpu, LC, c0, nc);
@@ -80,13 +81,14 @@ static void launch_metric(const DeviceData &gpu)
         return;
     const dim3 threads(AUX_SHELLS_PER_BLOCK);
     const dim3 blocks((nd + AUX_SHELLS_PER_BLOCK - 1) / AUX_SHELLS_PER_BLOCK, std::min(nc, MAX_GRID_DIM_Y));
-    metric_kernel<LC, LD><<<blocks, threads>>>(gpu.d_aux_shells + c0, nc, gpu.d_aux_shells + d0, nd,
-                                               gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.naux, gpu.d_metric);
+    metric_kernel<LC, LD><<<blocks, threads, 0, next_class_stream(gpu, launch)>>>(
+        gpu.d_aux_shells + c0, nc, gpu.d_aux_shells + d0, nd, gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.naux,
+        gpu.d_metric);
     CUDA_CHECK(cudaGetLastError());
 }
 
 template <int LC, int LD>
-static void launch_deriv2c(const DeviceData &gpu)
+static void launch_deriv2c(const DeviceData &gpu, int &launch)
 {
     int c0, nc, d0, nd;
     l_range(gpu, LC, c0, nc);
@@ -95,43 +97,46 @@ static void launch_deriv2c(const DeviceData &gpu)
         return;
     const dim3 threads(AUX_SHELLS_PER_BLOCK);
     const dim3 blocks((nd + AUX_SHELLS_PER_BLOCK - 1) / AUX_SHELLS_PER_BLOCK, std::min(nc, MAX_GRID_DIM_Y));
-    deriv2c_kernel<LC, LD><<<blocks, threads>>>(gpu.d_aux_shells + c0, nc, gpu.d_aux_shells + d0, nd,
-                                                gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.naux, gpu.d_gamma2,
-                                                gpu.d_grad);
+    deriv2c_kernel<LC, LD><<<blocks, threads, 0, next_class_stream(gpu, launch)>>>(
+        gpu.d_aux_shells + c0, nc, gpu.d_aux_shells + d0, nd, gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.naux,
+        gpu.d_gamma2, gpu.d_grad);
     CUDA_CHECK(cudaGetLastError());
 }
 
+// One row of classes, the costly (high l) ones first, on the class streams.
 template <int LC>
-static void metric_row(const DeviceData &gpu)
+static void metric_row(const DeviceData &gpu, int &launch)
 {
     static_assert(LMAX_AUX == 3, "add the launches for the new auxiliary angular momenta");
-    launch_metric<LC, 0>(gpu);
-    launch_metric<LC, 1>(gpu);
-    launch_metric<LC, 2>(gpu);
-    launch_metric<LC, 3>(gpu);
+    launch_metric<LC, 3>(gpu, launch);
+    launch_metric<LC, 2>(gpu, launch);
+    launch_metric<LC, 1>(gpu, launch);
+    launch_metric<LC, 0>(gpu, launch);
 }
 
 template <int LC>
-static void deriv2c_row(const DeviceData &gpu)
+static void deriv2c_row(const DeviceData &gpu, int &launch)
 {
-    launch_deriv2c<LC, 0>(gpu);
-    launch_deriv2c<LC, 1>(gpu);
-    launch_deriv2c<LC, 2>(gpu);
-    launch_deriv2c<LC, 3>(gpu);
+    launch_deriv2c<LC, 3>(gpu, launch);
+    launch_deriv2c<LC, 2>(gpu, launch);
+    launch_deriv2c<LC, 1>(gpu, launch);
+    launch_deriv2c<LC, 0>(gpu, launch);
 }
 
 void metric_gpu(const DeviceData &gpu)
 {
-    metric_row<0>(gpu);
-    metric_row<1>(gpu);
-    metric_row<2>(gpu);
-    metric_row<3>(gpu);
+    int launch = 0;
+    metric_row<3>(gpu, launch);
+    metric_row<2>(gpu, launch);
+    metric_row<1>(gpu, launch);
+    metric_row<0>(gpu, launch);
 }
 
 void deriv2c_gpu(const DeviceData &gpu)
 {
-    deriv2c_row<0>(gpu);
-    deriv2c_row<1>(gpu);
-    deriv2c_row<2>(gpu);
-    deriv2c_row<3>(gpu);
+    int launch = 0;
+    deriv2c_row<3>(gpu, launch);
+    deriv2c_row<2>(gpu, launch);
+    deriv2c_row<1>(gpu, launch);
+    deriv2c_row<0>(gpu, launch);
 }
