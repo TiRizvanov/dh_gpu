@@ -41,15 +41,25 @@ static double *device_doubles(size_t count)
     return d_values;
 }
 
-// Bytes of the arrays that live through one PT2 build.
-static size_t persistent_bytes(const System &sys)
+static float *device_floats(size_t count)
+{
+    float *d_values = nullptr;
+    CUDA_CHECK(cudaMalloc((void **)&d_values, std::max<size_t>(1, count) * sizeof(float)));
+    return d_values;
+}
+
+// Bytes of the arrays that live through one PT2 build; --mixed replaces the
+// FP64 V by FP32 copies of B, V, Tt and Gh.
+static size_t persistent_bytes(const System &sys, bool mixed)
 {
     const size_t nao = sys.nao, naux = sys.naux, nmo = sys.nmo, nocc = sys.nocc;
     const size_t nact = sys.nact(), nvir = sys.nvir();
-    const size_t doubles = 2 * naux * naux + nocc * nvir * naux + nact * nvir * naux + 3 * nvir * nact * nvir +
+    const size_t block = nvir * nact * nvir;
+    const size_t doubles = 2 * naux * naux + nocc * nvir * naux + nact * nvir * naux + (mixed ? 2 : 3) * block +
                            nvir * nact * nact + nvir + nact * nact + nvir * nvir + nao * (nact + nvir) +
                            nmo * (nact + nvir) + 3 * sys.natoms + 2;
-    return doubles * sizeof(double);
+    const size_t floats = mixed ? nact * nvir * naux + 2 * block + nvir * naux : 0;
+    return doubles * sizeof(double) + floats * sizeof(float);
 }
 
 // Workspace bytes per auxiliary function of a batch (DeviceData, last block).
@@ -67,7 +77,7 @@ static int max_batch_functions(const System &sys, const Options &opt, size_t res
         return std::max(1, (int)(opt.batch_mb * 1e6 / (8.0 * sys.nao * sys.nao)));
     size_t free_bytes = 0, total_bytes = 0;
     CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
-    const size_t needed = persistent_bytes(sys) + reserved_bytes;
+    const size_t needed = persistent_bytes(sys, opt.mixed) + reserved_bytes;
     if (free_bytes <= needed) {
         fprintf(stderr, "Error: %zu MB of device memory free, the persistent arrays alone need %zu MB\n",
                 free_bytes >> 20, needed >> 20);
@@ -79,7 +89,7 @@ static int max_batch_functions(const System &sys, const Options &opt, size_t res
 
 // Copies basis, pair data and orbitals to the GPU and allocates the work
 // arrays. Done once per system: the timed builds only compute.
-static DeviceData upload_system(const System &sys, const PairData &pair_data, int max_batch)
+static DeviceData upload_system(const System &sys, const PairData &pair_data, int max_batch, bool mixed)
 {
     DeviceData gpu;
     gpu.nao = sys.nao;
@@ -125,7 +135,12 @@ static DeviceData upload_system(const System &sys, const PairData &pair_data, in
     gpu.d_B = device_doubles(nocc * nvir * naux);
     gpu.d_gamma3 = device_doubles(nact * nvir * naux);
     gpu.d_gamma2 = device_doubles(naux * naux);
-    gpu.d_V = device_doubles(block);
+    gpu.mixed = mixed;
+    gpu.d_V = mixed ? nullptr : device_doubles(block);
+    gpu.d_B32 = mixed ? device_floats(nact * nvir * naux) : nullptr;
+    gpu.d_V32 = mixed ? device_floats(block) : nullptr;
+    gpu.d_amp_t32 = mixed ? device_floats(block) : nullptr;
+    gpu.d_gh32 = mixed ? device_floats(nvir * naux) : nullptr;
     gpu.d_amp = device_doubles(block);
     gpu.d_amp_t = device_doubles(block);
     gpu.d_p_occ_a = device_doubles(nvir * nact * nact);
@@ -171,6 +186,8 @@ static void free_device(DeviceData &gpu)
     CUDA_CHECK(cudaFree(gpu.d_prims));
     CUDA_CHECK(cudaFree(gpu.d_aux_shells));
     CUDA_CHECK(cudaFree(gpu.d_aux_prim_shells));
+    for (float *d_array : {gpu.d_B32, gpu.d_V32, gpu.d_amp_t32, gpu.d_gh32})
+        CUDA_CHECK(cudaFree(d_array));
     CUDA_CHECK(cudaFree(gpu.d_info));
     CUBLAS_CHECK(cublasDestroy(gpu.cublas));
     CUSOLVER_CHECK(cusolverDnDestroy(gpu.cusolver));
@@ -287,14 +304,29 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
                              nocc * nvir, &one, gpu.d_metric, naux, gpu.d_B, naux));
     timer.end();
 
-    // 4. Pair loop over active i: V_i = B_i B_act^T, amplitudes, Gh_i, P_vir, P_occ.
+    // 4. Pair loop over active i: V_i = B_i B_act^T, amplitudes, Gh_i, P_vir, P_occ. With --mixed
+    // the V and Gh products run in FP32 on an FP32 copy of B; amplitudes, energies, P_vir, P_occ
+    // and Gh stay FP64.
     timer.begin(STEP_PAIR_LOOP);
+    if (gpu.mixed)
+        convert_gpu(d_b_act, (size_t)nact * nvir * naux, gpu.d_B32);
     for (int i = 0; i < nact; ++i) {
-        gemm_rm(cublas, false, true, nvir, nact * nvir, naux, 1.0, d_b_act + (size_t)i * nvir * naux, naux, d_b_act,
-                naux, 0.0, gpu.d_V, nact * nvir);
+        double *d_gh_i = gpu.d_gamma3 + (size_t)i * nvir * naux;
+        if (gpu.mixed)
+            gemm_rm(cublas, false, true, nvir, nact * nvir, naux, 1.0f, gpu.d_B32 + (size_t)i * nvir * naux, naux,
+                    gpu.d_B32, naux, 0.0f, gpu.d_V32, nact * nvir);
+        else
+            gemm_rm(cublas, false, true, nvir, nact * nvir, naux, 1.0, d_b_act + (size_t)i * nvir * naux, naux,
+                    d_b_act, naux, 0.0, gpu.d_V, nact * nvir);
         amplitudes_gpu(gpu, sys.mo_energy[nf + i]);
-        gemm_rm(cublas, false, false, nvir, naux, nact * nvir, 1.0, gpu.d_amp_t, nact * nvir, d_b_act, naux, 0.0,
-                gpu.d_gamma3 + (size_t)i * nvir * naux, naux);
+        if (gpu.mixed) {
+            gemm_rm(cublas, false, false, nvir, naux, nact * nvir, 1.0f, gpu.d_amp_t32, nact * nvir, gpu.d_B32, naux,
+                    0.0f, gpu.d_gh32, naux);
+            convert_gpu(gpu.d_gh32, (size_t)nvir * naux, d_gh_i);
+        } else {
+            gemm_rm(cublas, false, false, nvir, naux, nact * nvir, 1.0, gpu.d_amp_t, nact * nvir, d_b_act, naux, 0.0,
+                    d_gh_i, naux);
+        }
         gemm_rm(cublas, false, true, nvir, nvir, nact * nvir, 2.0, gpu.d_amp_t, nact * nvir, gpu.d_amp, nact * nvir,
                 1.0, gpu.d_p_vir, nvir);
         // P_occ_a[a][j][l] += sum_b Tt[a][j][b] t[a][l][b], one product per a. A single product over
@@ -424,6 +456,8 @@ int main(int argc, char **argv)
     cudaDeviceProp prop;
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
     printf("device %s (sm_%d%d), %.1f GB\n", prop.name, prop.major, prop.minor, prop.totalGlobalMem / 1e9);
+    if (opt.mixed)
+        printf("mixed precision: the V and Gh products of the pair loop in FP32\n");
 
     const auto upload_start = std::chrono::steady_clock::now();
     const size_t reserved_bytes = RESERVED_BYTES + kernel_local_bytes(prop);
@@ -431,14 +465,15 @@ int main(int argc, char **argv)
     int max_batch = 0;
     for (const AuxBatch &batch : batches)
         max_batch = std::max(max_batch, batch.p1 - batch.p0);
-    DeviceData gpu = upload_system(sys, pair_data, max_batch);
+    DeviceData gpu = upload_system(sys, pair_data, max_batch, opt.mixed);
     const double setup_ms =
         pair_data_ms +
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - upload_start).count();
+    const size_t array_bytes = persistent_bytes(sys, opt.mixed) + max_batch * batch_bytes_per_function(sys);
     printf("setup (pair data %.1f ms, upload, allocate, handles): %.1f ms; device arrays %.2f GB "
            "(%.2f GB kept free), %zu auxiliary batch%s of up to %d functions\n",
-           pair_data_ms, setup_ms, (persistent_bytes(sys) + max_batch * batch_bytes_per_function(sys)) / 1e9,
-           reserved_bytes / 1e9, batches.size(), batches.size() == 1 ? "" : "es", max_batch);
+           pair_data_ms, setup_ms, array_bytes / 1e9, reserved_bytes / 1e9, batches.size(),
+           batches.size() == 1 ? "" : "es", max_batch);
 
     Results res;
     std::vector<StepTimes> runs;

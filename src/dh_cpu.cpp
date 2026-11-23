@@ -353,6 +353,10 @@ static StepTimes dh_cpu(const System &sys, const PairData &pd, const std::vector
 int main(int argc, char **argv)
 {
     Options opt = parse_options(argc, argv, 1);
+    if (opt.mixed) {
+        fprintf(stderr, "Error: --mixed is an option of dh_gpu\n");
+        return EXIT_FAILURE;
+    }
 
     System sys;
     load_system(opt.dir, sys);

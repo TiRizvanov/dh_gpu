@@ -22,14 +22,15 @@ static const char *STEP_LABELS[NSTEPS] = {
 
 static void usage(const char *program)
 {
-    fprintf(stderr, "Usage: %s <system dir> [--repeat N] [--tol X] [--batch-mb M] [--save DIR]\n", program);
+    fprintf(stderr, "Usage: %s <system dir> [--repeat N] [--tol X] [--batch-mb M] [--save DIR] [--mixed]\n",
+            program);
     fprintf(stderr, "  e.g. %s data/water16_def2svp_b2plyp --repeat 3\n", program);
     exit(EXIT_FAILURE);
 }
 
 Options parse_options(int argc, char **argv, int default_repeats)
 {
-    Options opt{"", default_repeats, 1e-8, 0.0, ""};
+    Options opt{"", default_repeats, 1e-8, 0.0, "", false};
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--repeat") == 0 && i + 1 < argc)
             opt.repeats = atoi(argv[++i]);
@@ -39,6 +40,8 @@ Options parse_options(int argc, char **argv, int default_repeats)
             opt.batch_mb = atof(argv[++i]);
         else if (strcmp(argv[i], "--save") == 0 && i + 1 < argc)
             opt.save_dir = argv[++i];
+        else if (strcmp(argv[i], "--mixed") == 0)
+            opt.mixed = true;
         else if (argv[i][0] != '-' && opt.dir.empty())
             opt.dir = argv[i];
         else
