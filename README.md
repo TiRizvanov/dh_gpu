@@ -101,7 +101,9 @@ src/int3c.cu              three-center kernels: integrals (steps 2, 6), derivati
 src/int2c.cu              two-center kernels: metric (step 1), derivatives (step 9)
 src/pt2.cu                amplitude kernel (step 4), axis swap
 tools/                    PySCF scripts: export, reference implementation, gradient check, baselines
-scripts/                  Slurm jobs: run every system, correctness checks, profile one system
+tools/microbench/         cuBLAS micro-benchmarks cited in log.txt
+scripts/                  Slurm jobs: run every system, correctness checks, profile one system,
+                          CPU baselines, same-node comparison of two builds (build_at.sh)
 tests/                    driver, saved-result and batch-script regression tests
 data/                     exported test systems
 docs/                     problem, theory, optimization ideas
