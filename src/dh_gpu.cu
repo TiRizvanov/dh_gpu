@@ -47,7 +47,7 @@ static size_t persistent_bytes(const System &sys)
 static size_t batch_bytes_per_function(const System &sys)
 {
     const size_t nao = sys.nao, nocc = sys.nocc, nact = sys.nact(), nvir = sys.nvir();
-    return (nao * nao + nao * nvir + nocc * nvir + nao * nact + 2 * nact * nvir + nact * nao) * sizeof(double);
+    return (nao * nao + nocc * nao + nocc * nvir + nao * nact + 2 * nact * nvir + nact * nao) * sizeof(double);
 }
 
 // Largest batch: --batch-mb if given (MB of (mu nu|P)), otherwise what fits
@@ -118,7 +118,7 @@ static DeviceData upload_system(const System &sys, const PairData &pair_data, in
     gpu.d_grad = device_doubles(3 * (size_t)gpu.natoms);
     gpu.d_energy = device_doubles(2);
     gpu.d_A3 = device_doubles(nao * nao * np);
-    gpu.d_T1 = device_doubles(nao * nvir * np);
+    gpu.d_Ho = device_doubles(nocc * nao * np);
     gpu.d_Rb = device_doubles(nocc * nvir * np);
     gpu.d_H = device_doubles(nao * nact * np);
     gpu.d_Gb = device_doubles(nact * nvir * np);
@@ -139,7 +139,7 @@ static void free_device(DeviceData &gpu)
     double *arrays[] = {gpu.d_hermite_E, gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.d_mo_coeff,
                         gpu.d_mo_energy, gpu.d_metric, gpu.d_B, gpu.d_gamma3, gpu.d_gamma2, gpu.d_V, gpu.d_amp,
                         gpu.d_amp_t, gpu.d_p_occ_a, gpu.d_ones, gpu.d_p_occ, gpu.d_p_vir, gpu.d_X, gpu.d_Z,
-                        gpu.d_y_occ, gpu.d_y_vir, gpu.d_grad, gpu.d_energy, gpu.d_A3, gpu.d_T1, gpu.d_Rb, gpu.d_H,
+                        gpu.d_y_occ, gpu.d_y_vir, gpu.d_grad, gpu.d_energy, gpu.d_A3, gpu.d_Ho, gpu.d_Rb, gpu.d_H,
                         gpu.d_Gb, gpu.d_GbT, gpu.d_G2, gpu.d_solver_work};
     for (double *d_array : arrays)
         CUDA_CHECK(cudaFree(d_array));
@@ -244,12 +244,12 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
         timer.end();
 
         timer.begin(STEP_TRANSFORM_B);
-        // T1[mu][a][p] = sum_nu C_vir[nu][a] A3[mu][nu][p], one product per mu
-        gemm_rm_batched(cublas, true, false, nvir, np, nao, 1.0, d_c_vir, nmo, 0, gpu.d_A3, np, (long long)nao * np,
-                        0.0, gpu.d_T1, np, (long long)nvir * np, nao);
-        // Rb[o][(a p)] = sum_mu C_occ[mu][o] T1[mu][(a p)]
-        gemm_rm(cublas, true, false, nocc, nvir * np, nao, 1.0, d_c_occ, nmo, gpu.d_T1, nvir * np, 0.0, gpu.d_Rb,
-                nvir * np);
+        // The occupied index first, nocc < nvir: Ho[o][(nu p)] = sum_mu C_occ[mu][o] A3[mu][(nu p)].
+        gemm_rm(cublas, true, false, nocc, nao * np, nao, 1.0, d_c_occ, nmo, gpu.d_A3, nao * np, 0.0, gpu.d_Ho,
+                nao * np);
+        // Rb[o][a][p] = sum_nu C_vir[nu][a] Ho[o][nu][p], one product per o
+        gemm_rm_batched(cublas, true, false, nvir, np, nao, 1.0, d_c_vir, nmo, 0, gpu.d_Ho, np, (long long)nao * np,
+                        0.0, gpu.d_Rb, np, (long long)nvir * np, nocc);
         // B[o][a][p0 + p] = Rb[o][a][p]: nocc * nvir rows of np doubles
         CUDA_CHECK(cudaMemcpy2D(gpu.d_B + batch.p0, (size_t)naux * sizeof(double), gpu.d_Rb, (size_t)np * sizeof(double),
                                 (size_t)np * sizeof(double), (size_t)nocc * nvir, cudaMemcpyDeviceToDevice));
@@ -294,7 +294,7 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
 
     // 6, 7, 8. Gradient pass: the integrals of each batch again, contracted with Gamma. The batches
     // run in reverse order: the first is the last of the B pass, whose integrals (A3) and
-    // half-transformed integrals (T1) are still on the GPU. With one batch nothing is recomputed.
+    // half-transformed integrals (Ho) are still on the GPU. With one batch nothing is recomputed.
     for (auto batch = batches.rbegin(); batch != batches.rend(); ++batch) {
         const int np = batch->p1 - batch->p0;
         const bool recompute = batch != batches.rbegin();
@@ -305,25 +305,26 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
         }
 
         timer.begin(STEP_TRANSFORM_GRAD);
+        double *d_h_act = gpu.d_Ho + (size_t)nf * nao * np;
+        if (recompute)
+            gemm_rm(cublas, true, false, nact, nao * np, nao, 1.0, d_c_act, nmo, gpu.d_A3, nao * np, 0.0, d_h_act,
+                    nao * np);
         // Gb[i][a][p] = Gamma^(p0 + p)_ia
         CUDA_CHECK(cudaMemcpy2D(gpu.d_Gb, (size_t)np * sizeof(double), gpu.d_gamma3 + batch->p0,
                                 (size_t)naux * sizeof(double), (size_t)np * sizeof(double), (size_t)nact * nvir,
                                 cudaMemcpyDeviceToDevice));
-        // X[mu][i] += sum_(a p) (mu a|P) Gamma^P_ia
-        if (recompute)
-            gemm_rm_batched(cublas, true, false, nvir, np, nao, 1.0, d_c_vir, nmo, 0, gpu.d_A3, np,
-                            (long long)nao * np, 0.0, gpu.d_T1, np, (long long)nvir * np, nao);
-        gemm_rm(cublas, false, true, nao, nact, nvir * np, 1.0, gpu.d_T1, nvir * np, gpu.d_Gb, nvir * np, 1.0, gpu.d_X,
+        // G2[i][nu][p] = sum_a C_nu,a Gamma^P_ia, one product per i
+        gemm_rm_batched(cublas, false, false, nao, np, nvir, 1.0, d_c_vir, nmo, 0, gpu.d_Gb, np, (long long)nvir * np,
+                        0.0, gpu.d_G2, np, (long long)nao * np, nact);
+        // X[mu][i] += sum_(a p) (mu a|P) Gamma^P_ia = sum_(nu p) (mu nu|P) G2[i][nu][p]
+        gemm_rm(cublas, false, true, nao, nact, nao * np, 1.0, gpu.d_A3, nao * np, gpu.d_G2, nao * np, 1.0, gpu.d_X,
                 nact);
-        // Z[mu][a] += sum_(i p) (mu i|P) Gamma^P_ia
-        gemm_rm_batched(cublas, true, false, nact, np, nao, 1.0, d_c_act, nmo, 0, gpu.d_A3, np, (long long)nao * np,
-                        0.0, gpu.d_H, np, (long long)nact * np, nao);
+        // Z[mu][a] += sum_(i p) (mu i|P) Gamma^P_ia, with (mu i|P) = (i mu|P) from Ho
+        swap_leading_axes_gpu(d_h_act, nact, nao, np, gpu.d_H);
         swap_leading_axes_gpu(gpu.d_Gb, nact, nvir, np, gpu.d_GbT);
         gemm_rm(cublas, false, true, nao, nvir, nact * np, 1.0, gpu.d_H, nact * np, gpu.d_GbT, nact * np, 1.0, gpu.d_Z,
                 nvir);
-        // Gamma^P_mu nu = sum_i C_mu,i sum_a C_nu,a Gamma^P_ia, written over the integrals in A3
-        gemm_rm_batched(cublas, false, false, nao, np, nvir, 1.0, d_c_vir, nmo, 0, gpu.d_Gb, np, (long long)nvir * np,
-                        0.0, gpu.d_G2, np, (long long)nao * np, nact);
+        // Gamma^P_mu nu = sum_i C_mu,i G2[i][nu][p], written over the integrals in A3
         gemm_rm(cublas, false, false, nao, nao * np, nact, 1.0, d_c_act, nmo, gpu.d_G2, nao * np, 0.0, gpu.d_A3,
                 nao * np);
         timer.end();

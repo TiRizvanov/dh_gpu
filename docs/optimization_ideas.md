@@ -28,10 +28,11 @@ is gone. With one batch, keep `A` and `T1` from the B pass, write
 product of step 7. It costs one more `nao x nao x naux` buffer (1.74 GB for
 `water16`) and removes the cost of step 6 entirely.
 
-Done in v3 (log.txt) without the extra buffer: `A` is read for the last time
-by the product that forms `(mu i|P)`, before `Gamma[mu][nu][p]` overwrites it.
-The gradient pass runs the batches in reverse order, so with many batches the
-last one of the B pass is reused as well.
+Done in v3 (log.txt) without the extra buffer: `Gamma[mu][nu][p]` overwrites
+`A` only after its last use in step 7. The gradient pass runs the batches in
+reverse order, so with many batches the last one of the B pass is reused as
+well. Since v6 the kept half-transformed array is `(o nu|P)`, the occupied
+index first.
 
 ## 2. Unroll the small integral classes
 
