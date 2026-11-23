@@ -221,9 +221,19 @@ Rules for numbers that go into the log:
 - Time the optimized build (`make`). `dh_gpu_debug` is for cuda-gdb and
   compute-sanitizer only.
 - Use the median of 3 runs (the default) on a V100 node of the
-  cluster; compare variants in the same job when you can.
-- Profile with `sbatch scripts/profile_gpu.sbatch data/water4_def2svp_b2plyp <tag>`;
+  cluster, and compare variants in the same job on the same node: the nodes
+  differ (the pair-loop products are about 7 percent faster on gpu2 than on
+  gpu1), and a build varies by up to 1 percent between jobs.
+  `scripts/build_at.sh <commit>` builds a committed version into
+  `bench/<commit>/`, and
+  `sbatch --nodelist=gpu2 scripts/compare_gpu.sbatch bench/<old>/dh_gpu bench/<new>/dh_gpu`
+  times two of them alternately; `scripts/versions_table.sbatch` times a list
+  of versions and the CPU baselines (`scripts/run_cpu.sbatch` alone runs the
+  CPU baselines) on one node.
+- Profile with `sbatch scripts/profile_gpu.sbatch data/water4_def2svp_b2plyp <tag> [kernel regex] [launch count]`;
   reports go to `reports/`, named by tag so they are never overwritten.
+- The cluster accepts one job per user in the v100 partition and one in
+  long and multinode together; put a check and a comparison in one job.
 
 ## Who starts where
 
