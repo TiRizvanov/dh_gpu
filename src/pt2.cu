@@ -8,14 +8,12 @@ constexpr int THREADS_PER_BLOCK = 256;
 // One thread per (a, j, b) for the current occupied i, V[a][j][b] = (ia|jb):
 //   t[a][j][b]  = V[a][j][b] / D,   D = e_i + e_j - e_a - e_b
 //   Tt[a][j][b] = (c_os + c_ss) t[a][j][b] - c_ss t[b][j][a]
-// written in [a][j][b] order (amp, amp_t) and in [j][a][b] order (amp_p,
-// amp_tp), and E_os += V t, E_ss += V (t - t^T). t[b][j][a] has the same
+// and E_os += V t, E_ss += V (t - t^T). t[b][j][a] has the same
 // denominator, so it comes from V[b][j][a] directly. That read is strided by
 // nact * nvir between neighboring threads.
 __global__ void amplitudes_kernel(const double *__restrict__ V, const double *__restrict__ e_act,
                                   const double *__restrict__ e_vir, double e_i, int nact, int nvir, double c_os,
-                                  double c_ss, double *__restrict__ amp, double *__restrict__ amp_t,
-                                  double *__restrict__ amp_p, double *__restrict__ amp_tp, double *energy)
+                                  double c_ss, double *__restrict__ amp, double *__restrict__ amp_t, double *energy)
 {
     const size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     double e_os = 0.0;
@@ -30,12 +28,8 @@ __global__ void amplitudes_kernel(const double *__restrict__ V, const double *__
         const double denom = e_i + e_act[j] - e_vir[a] - e_vir[b];
         const double t_ab = v / denom;
         const double t_ba = v_swap / denom;
-        const double tt = (c_os + c_ss) * t_ab - c_ss * t_ba;
-        const size_t perm = ((size_t)j * nvir + a) * nvir + b;
         amp[idx] = t_ab;
-        amp_t[idx] = tt;
-        amp_p[perm] = t_ab;
-        amp_tp[perm] = tt;
+        amp_t[idx] = (c_os + c_ss) * t_ab - c_ss * t_ba;
         e_os = v * t_ab;
         e_ss = v * (t_ab - t_ba);
     }
@@ -53,7 +47,7 @@ void amplitudes_gpu(const DeviceData &gpu, double e_i)
     const int blocks = (int)((n + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK);
     amplitudes_kernel<<<blocks, THREADS_PER_BLOCK>>>(gpu.d_V, gpu.d_mo_energy + gpu.nfrozen, gpu.d_mo_energy + gpu.nocc,
                                                      e_i, gpu.nact, gpu.nvir, gpu.c_os, gpu.c_ss, gpu.d_amp,
-                                                     gpu.d_amp_t, gpu.d_amp_p, gpu.d_amp_tp, gpu.d_energy);
+                                                     gpu.d_amp_t, gpu.d_energy);
     CUDA_CHECK(cudaGetLastError());
 }
 

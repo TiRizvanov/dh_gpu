@@ -37,8 +37,9 @@ static size_t persistent_bytes(const System &sys)
 {
     const size_t nao = sys.nao, naux = sys.naux, nmo = sys.nmo, nocc = sys.nocc;
     const size_t nact = sys.nact(), nvir = sys.nvir();
-    const size_t doubles = 2 * naux * naux + nocc * nvir * naux + nact * nvir * naux + 5 * nvir * nact * nvir +
-                           nact * nact + nvir * nvir + nao * (nact + nvir) + nmo * (nact + nvir) + 3 * sys.natoms + 2;
+    const size_t doubles = 2 * naux * naux + nocc * nvir * naux + nact * nvir * naux + 3 * nvir * nact * nvir +
+                           nvir * nact * nact + nvir + nact * nact + nvir * nvir + nao * (nact + nvir) +
+                           nmo * (nact + nvir) + 3 * sys.natoms + 2;
     return doubles * sizeof(double);
 }
 
@@ -106,8 +107,8 @@ static DeviceData upload_system(const System &sys, const PairData &pair_data, in
     gpu.d_V = device_doubles(block);
     gpu.d_amp = device_doubles(block);
     gpu.d_amp_t = device_doubles(block);
-    gpu.d_amp_p = device_doubles(block);
-    gpu.d_amp_tp = device_doubles(block);
+    gpu.d_p_occ_a = device_doubles(nvir * nact * nact);
+    gpu.d_ones = to_device(std::vector<double>(nvir, 1.0));
     gpu.d_p_occ = device_doubles(nact * nact);
     gpu.d_p_vir = device_doubles(nvir * nvir);
     gpu.d_X = device_doubles(nao * nact);
@@ -137,7 +138,7 @@ static void free_device(DeviceData &gpu)
 {
     double *arrays[] = {gpu.d_hermite_E, gpu.d_aux_exponents, gpu.d_aux_coefficients, gpu.d_mo_coeff,
                         gpu.d_mo_energy, gpu.d_metric, gpu.d_B, gpu.d_gamma3, gpu.d_gamma2, gpu.d_V, gpu.d_amp,
-                        gpu.d_amp_t, gpu.d_amp_p, gpu.d_amp_tp, gpu.d_p_occ, gpu.d_p_vir, gpu.d_X, gpu.d_Z,
+                        gpu.d_amp_t, gpu.d_p_occ_a, gpu.d_ones, gpu.d_p_occ, gpu.d_p_vir, gpu.d_X, gpu.d_Z,
                         gpu.d_y_occ, gpu.d_y_vir, gpu.d_grad, gpu.d_energy, gpu.d_A3, gpu.d_T1, gpu.d_Rb, gpu.d_H,
                         gpu.d_Gb, gpu.d_GbT, gpu.d_G2, gpu.d_solver_work};
     for (double *d_array : arrays)
@@ -209,6 +210,8 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
     const double *d_c_vir = gpu.d_mo_coeff + nocc;
     double *d_b_act = gpu.d_B + (size_t)nf * nvir * naux;
     const double one = 1.0;
+    const double zero = 0.0;
+    const double minus_two = -2.0;
     cublasHandle_t cublas = gpu.cublas;
 
     StepTimer timer;
@@ -218,7 +221,7 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
     CUDA_CHECK(cudaEventRecord(total_start));
 
     CUDA_CHECK(cudaMemset(gpu.d_energy, 0, 2 * sizeof(double)));
-    CUDA_CHECK(cudaMemset(gpu.d_p_occ, 0, (size_t)nact * nact * sizeof(double)));
+    CUDA_CHECK(cudaMemset(gpu.d_p_occ_a, 0, (size_t)nvir * nact * nact * sizeof(double)));
     CUDA_CHECK(cudaMemset(gpu.d_p_vir, 0, (size_t)nvir * nvir * sizeof(double)));
     CUDA_CHECK(cudaMemset(gpu.d_X, 0, (size_t)nao * nact * sizeof(double)));
     CUDA_CHECK(cudaMemset(gpu.d_Z, 0, (size_t)nao * nvir * sizeof(double)));
@@ -268,9 +271,14 @@ static StepTimes dh_gpu(const System &sys, DeviceData &gpu, const std::vector<Au
                 gpu.d_gamma3 + (size_t)i * nvir * naux, naux);
         gemm_rm(cublas, false, true, nvir, nvir, nact * nvir, 2.0, gpu.d_amp_t, nact * nvir, gpu.d_amp, nact * nvir,
                 1.0, gpu.d_p_vir, nvir);
-        gemm_rm(cublas, false, true, nact, nact, nvir * nvir, -2.0, gpu.d_amp_tp, nvir * nvir, gpu.d_amp_p,
-                nvir * nvir, 1.0, gpu.d_p_occ, nact);
+        // P_occ_a[a][j][l] += sum_b Tt[a][j][b] t[a][l][b], one product per a. A single product over
+        // k = (a, b) has an nact x nact result, too few output tiles to fill the GPU (5x slower).
+        gemm_rm_batched(cublas, false, true, nact, nact, nvir, 1.0, gpu.d_amp_t, nvir, (long long)nact * nvir,
+                        gpu.d_amp, nvir, (long long)nact * nvir, 1.0, gpu.d_p_occ_a, nact, (long long)nact * nact, nvir);
     }
+    // P_occ = -2 sum_a P_occ_a[a]: P_occ_a read column-major is (nact nact) x nvir.
+    CUBLAS_CHECK(cublasDgemv(cublas, CUBLAS_OP_N, nact * nact, nvir, &minus_two, gpu.d_p_occ_a, nact * nact,
+                             gpu.d_ones, 1, &zero, gpu.d_p_occ, 1));
     timer.end();
 
     // 5. Raw auxiliary basis: Gamma = L^-T Gh and c = L^-T B (active rows, in

@@ -75,8 +75,8 @@ struct DeviceData {
     double *d_V;       // nvir x nact x nvir: (ia|jb) of the current i, [a][j][b]
     double *d_amp;     // t,  [a][j][b]
     double *d_amp_t;   // Tt, [a][j][b]
-    double *d_amp_p;   // t,  [j][a][b]
-    double *d_amp_tp;  // Tt, [j][a][b]
+    double *d_p_occ_a; // nvir x nact x nact: sum_i sum_b Tt[a][j][b] t[a][l][b], P_occ before the sum over a
+    double *d_ones;    // nvir ones, the vector of that sum
     double *d_p_occ;   // nact x nact
     double *d_p_vir;   // nvir x nvir
     double *d_X;       // nao x nact
