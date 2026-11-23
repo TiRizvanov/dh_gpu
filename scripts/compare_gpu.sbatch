@@ -32,6 +32,6 @@ echo "node $(hostname)"
 for system in "$@"; do
     for binary in "$OLD" "$NEW"; do
         echo "$binary"
-        "$binary" "$system" --repeat 3 | tail -n 1
+        "$binary" "$system" --repeat 3 | sed -n '/^time in ms/,/^  total/p;/^RESULT/p'
     done
 done
