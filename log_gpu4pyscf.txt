@@ -1,0 +1,41 @@
+# GPU4PySCF port log (docs/gpu4pyscf_port.md), one entry per change, newest last.
+# Local clone of GPU4PySCF, branches pt2-grad-1 ... pt2-grad-5 stacked on
+# base-6cf69ba (GPU4PySCF 6cf69ba3). Built with CUDA 12.9
+# for sm_70 on a V100 cluster (cmake -DCUDA_ARCHITECTURES=70-real
+# -DBUILD_LIBXC=OFF -DBUILD_SOLVENT=OFF, no Fortran there), a venv with the
+# pinned requirements.txt (CuPy 13.4.1, PySCF 2.14.0, cutensor-cu12 2.2.0,
+# gpu4pyscf-libxc-cuda12x 0.9.0). Test suites: the CI selection of unittest.yml
+# (-m "not slow and not benchmark and not special" -k "not _high_cost") on df, mp,
+# grad, tdscf, per-test results in junit XML.
+# Timings: tools/bench_gpu4pyscf.py (median of 3 after a warm-up) and dh_gpu in the
+# same job on gpu2 unless stated.
+
+setup, base-6cf69ba
+build: libgvhf_rys and the other nine libraries for sm_70 in about 50 minutes (make -j20); the solvent library needs gfortran, which the cluster lacks, so it was left out
+smoke test: DF-MP2 energy of water (def2-SVP / def2-SVP-RI, frozen core) 1.2e-15 from PySCF's DF-MP2; gpu4pyscf/mp/tests/test_dfmp2.py 4 passed
+suites (job 7323, gpu1): 507 passed, 2 skipped, 1 failed in 569 s; the failure, test_tddft_opt.py::test_opt_df_rks_tda_pcm_1, is the missing solvent library (pcm.py: 'NoneType' object has no attribute 'pcm_d_s') and fails the same way on every branch
+
+branch 1, commit 0a3c992c: _int3c2e_ip1_per_atom
+the sum_ejk_int3c2e_ip1 driver of df/grad/rhf.py::_jk_energy_per_atom as a helper with a stated contract: per-atom derivatives of sum_{P,mu,nu} D^P_mu nu (mu nu|P) for a symmetric three-index density supplied in blocks of auxiliary functions (sorted Cartesian AO pairs, evaluator aux order), returned as the AO-pair and the auxiliary-center parts; _jk_energy_per_atom calls it; the kernel accumulates the derivative of E/2, so the helper doubles it, and the non-Hermitian path of _jk_energy_per_atom halves its D + D^T result (both exact factors of 2)
+references: docs/gpu4pyscf_port.md sections 3 and 8; G/gpu4pyscf/df/grad/rhf.py
+tests (new): finite differences of PySCF aux_e2 for both parts, spherical and Cartesian AOs with f and g functions and an h (l = 5) auxiliary shell, step 1e-4: max error 6.4e-7 on gradients up to 137 (1e-3: 6.4e-5, so truncation), translational invariance 7e-14, batch sizes 40 and all agree to 3.4e-13; int2c2e_ip1_per_atom gives the derivative of (1/2) sum D_PQ (P|Q), FD 3.9e-8, so the PT2 term -2 sum gamma d(P|Q) is -4x its output (design section 3)
+the J/K fingerprints of test_jk_energy_per_atom (3e-9) still hold; suites (job 7323): 509 passed, the same PCM failure, no test changed status against base (junit diff)
+
+branch 2, commit 775f9944: DF-MP2 unrelaxed density and orbital derivatives Y
+dfmp2_rdm.kernel: B with the existing bdiv integrals and Cholesky (or eig) metric, then the per-i pair loop: V_i = B_i B^T (cuBLAS), a new amplitude kernel (lib/mp/dfmp2_amplitudes.cu, gpu_compat.h, the transposed tile in shared memory as dh_gpu v10, shared-memory block sum instead of warp shuffles for HIP/SYCL), Gh_i = Tt_i B, P_vir += 2 Tt_i t_i^T, P_occ as per-a partial sums (dh_gpu v2, here a cuTENSOR batched contraction); Gamma = L^-T Gh in place; Y_occ, Y_vir through the AO three-center integrals of Int3c2eOpt (X_mu i, Z_mu a in one pass per aux batch); DFMP2 gets c_os, c_ss (e_corr = c_os e_os + c_ss e_ss) and make_rdm1(relaxed=False)
+references: docs/gpu4pyscf_port.md section 4; tools/dh_reference.py; pyscf.mp.dfmp2_native
+check against tools/dh_reference.py (same CPU orbitals through mf.to_gpu()): water def2-SVP, MP2 and SCS-MP2, frozen core off and on: e_os, e_ss 6e-15, P_occ, P_vir 9e-15, Y 1e-13 (gate 1e-8); rdm1 against pyscf.mp.dfmp2_native 9e-15
+tests (new, test_dfmp2_rdm.py): rdm1 against dfmp2_native (MP2, SCS-MP2, frozen on/off, sph/cart) 1e-10; Y against finite differences of the energy when orbital q is rotated by orbital p at fixed orbital energies (frozen-active, active-active, virtual-active, occupied-virtual, virtual-virtual), 1.9e-9 at step 1e-4 (1.9e-7 at 1e-3), bound 1e-8; eig decomposition equal to Cholesky to 1e-8; def2-TZVP (f AOs) with def2-TZVP-RI plus an h shell (g and h aux)
+
+branch 3, commits dce37b51 + cbb0ff87: relaxed density and DFMP2.Gradients (RHF)
+relaxed_densities: P_Ii = -Y_Ii / (2 (e_I - e_i)) and the Z-vector with scf.cphf.solve and mf.gen_response, W as tools/dh_reference.py; grad.dfmp2: 4 sum Gamma d(mu nu|P) through _int3c2e_ip1_per_atom with D = 2 (Gamma + Gamma^T), -2 sum gamma d(P|Q) as -4 int2c2e_ip1_per_atom with gamma = (Gamma^T B) L^-1 (dh_gpu v9), Tr(P h^A) - 2 Tr(W S^A) through _hcore_energy(P, W), the J/K part of Tr(P F^A) from two jk_energy_per_atom calls (polarization, so direct and DF references share the code), plus the reference gradient
+first run: the overlap term was 2x too large (_hcore_energy's contract_h1e_dm with hermi=1 already doubles; passing 2W was wrong), found by comparing each term with tools/dh_reference.py: grad_ns 5e-14, Tr(P F^A) 2.7e-14, overlap term off by its own size; fixed before the commit
+check against tools/dh_reference.py: gradient 3.1e-8 (MP2) and 1.7e-8 (SCS-MP2, frozen core), relaxed rdm1 against dfmp2_native 8e-8; both gaps come from the CPU references' CPHF: on water (95 unknowns) the explicitly built CPHF matrix solved exactly puts the GPU Z-vector 7.1e-9 and tools/dh_reference.py 7.1e-8 from the exact solution (PySCF's cphf.solve stops early at tol 1e-11); the intermediates (the 1e-8 gate) match to 1e-13
+tests (new, test_dfmp2_grad.py): central finite differences of e_tot (step 5e-4 bohr, the four symmetry-distinct coordinates of water) for MP2, SCS-MP2 with frozen core (spherical and Cartesian) and a DF (def2-universal-jkfit) reference: errors 3.5e-8 to 3.7e-8 (truncation level of the step, dh_reference: 4.4e-8), bound 2e-7; translational invariance 1e-14 (bound 1e-10); relaxed rdm1 against dfmp2_native, bound 3e-7 (its CPHF)
+
+branch 4, commit d5417f4d: DoubleHybrid on an RKS reference
+DoubleHybrid(mf, c_os, c_ss): a DFMP2 whose e_hf is the energy of the RKS reference (MP2Base.get_e_hf already evaluates energy_tot of the reference); gradient adds the hybrid and range-separated exchange factors in the J/K part of Tr(P F^A) (split as grad.rks.energy_ee), the XC terms <nabla mu|v_xc|nu> P and int f_xc rho_P rho^A[D0] from tdrks._contract_xc_kernel (one getattr there so a non-TDDFT gradient object can call it), grid_response for the reference gradient; NLC and meta-GGA raise
+references: docs/gpu4pyscf_port.md section 5; G/gpu4pyscf/grad/tdrks.py (the template of section 3); Grimme 2006, doi:10.1063/1.2148954 (B2PLYP)
+check: B2PLYP (frozen core, grid level 3, grid response) against tools/dh_reference.py 9.0e-10 and against GPU finite differences 4.0e-8; a DSD-type functional 0.69 HF + 0.31 PBE exchange, 0.44 P86 correlation, c_os 0.52, c_ss 0.23 (coefficients of DSD-PBEP86-D3BJ as given by a search summary of a published table; the paper itself could not be fetched, RSC 404/403, so not verified; no dispersion) against tools/dh_reference.py 2.7e-8 but 9.2e-6 from finite differences; the plain SCF gradient of that functional misses finite differences by 0.9e-5 to 1.8e-5 at grid levels 3 and 6 and steps 1e-3 and 5e-4, while the same functional with PBE correlation agrees to 2.8e-8: an existing inconsistency of the P86 correlation gradient, shared by the CPU reference, not part of this port; the finite-difference gates therefore use PBE correlation
+xc='B2PLYP' is not known to PySCF 2.14's libxc (LibXCFunctional: name 'B2PLYP' not found), so the DFT part is given explicitly, which settles design open point 1
+tests (new): B2PLYP (frozen core), the DSD-type functional with PBE correlation (c_os 0.52, c_ss 0.23, no frozen core) and CAM-B3LYP with c_os 0.3, c_ss 0.1 (range-separated exchange path): finite differences 4.0e-8, 4.4e-8, 4.1e-8 (bound 2e-7), translational invariance 1.1e-8, 9.7e-10, 1.9e-8 with grid response at level 3 (bound 1e-7; the PT2 XC terms carry no grid response); test_tdrks_grad.py and all mp and dfmp2 gradient tests pass (44)
