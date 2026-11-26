@@ -1,13 +1,13 @@
 # GPU4PySCF port: per-branch self-review
 
 Local branches of a GPU4PySCF clone, developed on `base-6cf69ba` (GPU4PySCF
-6cf69ba3; those versions are tagged `pt2-grad-N-*-on-6cf69ba`) and rebased on
-upstream master 1d216e2c (2026-11-24) without conflicts in the five PRs except one
-in branch 5's `sort_gamma` (resolved). Each section is a draft PR description in
-the format of PySCF's `.github/PULL_REQUEST_TEMPLATE.md`, followed by the review
-against `agent-recipes/skills/pyscf-pr-review.template.md` (PySCF) and
-`agent-recipes/skills/gpu4pyscf-coding-style.template.md` (GPU4PySCF, on master
-since #1068).
+6cf69ba3), rebased on upstream master 1d216e2c and then on c9eea22a (2026-11-24,
+without conflicts; the earlier heads are tagged `pt2-grad-N-*-on-6cf69ba` and
+`pt2-grad-N-*-on-1d216e2c`). Heads: `pt2-grad-1` cfbb7fe7, `-2` f7187c3d, `-3` 979b933e,
+`-4` 7bf0f216, `-5` 83e7843a. Each section is a draft PR
+description in the format of PySCF's `.github/PULL_REQUEST_TEMPLATE.md`, followed by
+the review against `agent-recipes/skills/pyscf-pr-review.template.md` (PySCF) and
+`agent-recipes/skills/gpu4pyscf-coding-style.template.md` (GPU4PySCF).
 
 Common evidence: `log_gpu4pyscf.txt` (every number below), `tools/validate_gpu4pyscf.py`
 (test matrix), `tools/bench_gpu4pyscf.py` (timings).
@@ -31,8 +31,8 @@ is not built from J/K density matrices (step 8 of the RI-MP2 gradient).
 (finite differences of PySCF `aux_e2` for the AO-pair and the auxiliary parts,
 spherical and Cartesian, f/g AOs, an h auxiliary shell; translational invariance;
 batch independence) and `test_int2c2e_ip1_per_atom` (fixes the 1/2 normalization
-the gradient relies on); the existing J/K fingerprints hold; df/mp/grad/tdscf
-suites: no test changed status against base (junit diff).
+the gradient relies on); the existing J/K fingerprints hold; the CI selection on
+df, mp, grad and tdscf: no test changed status against master (junit diff).
 
 **Review.**
 - Reuse and contracts: no new kernel; the helper's docstring states the layout
@@ -60,9 +60,9 @@ every intermediate with `tools/dh_reference.py` (largest deviation 8.9e-12).
 **Review.**
 - GPU code style (gpu4pyscf template): `gpu_compat.h` macros, `DECLARE_SHARED`,
   `LAUNCH_KERNEL`, shared-memory block reduction (no 32-lane warp assumption),
-  `gpu4pyscf_configure_gpu_target` for the new target. Not built or run for HIP or
-  SYCL here (no such hardware or toolchain); the kernel uses only constructs that
-  the existing portable kernels use.
+  `gpu4pyscf_configure_gpu_target` for the new target. Compiled for all four
+  backends (see "Builds and CI replica" below); run on NVIDIA GPUs only, since no AMD
+  or Intel GPU was available.
 - API: `e_corr` now equals `c_os e_corr_os + c_ss e_corr_ss`; with the defaults
   this is the previous value, so no behavior change for existing users.
 - Frozen virtual orbitals raise `NotImplementedError` with a clear message.
@@ -76,9 +76,14 @@ every intermediate with `tools/dh_reference.py` (largest deviation 8.9e-12).
 (new `grad/dfmp2.py`) for an RHF reference, direct or density fitted.
 
 **How tested.** `grad/tests/test_dfmp2_grad.py`: central finite differences of
-`e_tot` (MP2; SCS-MP2 with frozen core, spherical and Cartesian; a DF reference)
-and translational invariance; relaxed density against `dfmp2_native`; the DF
-exchange routine against the TDDFT density-pair route. Test matrix: gradient
+`e_tot` (MP2; SCS-MP2 with frozen core; a DF reference) and translational
+invariance; relaxed density against `dfmp2_native`; the DF exchange routine against
+the TDDFT density-pair route, spherical and Cartesian, also with blocks of one
+occupied orbital. The Cartesian SCS-MP2 finite differences are
+`test_grad_scs_frozen_cart_high_cost`, outside the per-PR selection
+(`-k 'not _high_cost'`) and run by the nightly build; the Cartesian AO path stays in
+the per-PR run through `test_df_jk_pair` and the intermediates of
+`test_dfmp2_rdm.py`. Test matrix: gradient
 within 4.1e-8 of `tools/dh_reference.py` (whose CPHF stops near 7e-8 from the exact
 Z-vector, log), sums 1e-13.
 
@@ -102,10 +107,12 @@ Z-vector, log), sums 1e-13.
 hybrid and range-separated exchange factors, the XC terms of Tr(P F^A) through
 `tdrks._contract_xc_kernel`, grid response of the reference gradient.
 
-**How tested.** Finite differences and translational invariance for B2PLYP (frozen
-core), a DSD-type functional (PBE correlation, c_os != c_ss) and CAM-B3LYP
-(range-separated path); the test matrix adds the DSD-PBEP86-like functional with
-P86 correlation against `tools/dh_reference.py`.
+**How tested.** Finite differences and translational invariance. Per PR:
+`test_grad_double_hybrid` (B2PLYP, frozen core, all four independent coordinates)
+and `test_grad_double_hybrid_rsh` (CAM-B3LYP, the two coordinates of H1). Nightly
+(`test_grad_double_hybrid_high_cost`): a DSD-type functional (PBE correlation,
+c_os != c_ss, no frozen core) and CAM-B3LYP on all coordinates. The test matrix adds
+the DSD-PBEP86-like functional with P86 correlation against `tools/dh_reference.py`.
 
 **Review.**
 - Contract of `_contract_xc_kernel`: called with P/2 because it builds the f_xc term
@@ -122,13 +129,59 @@ P86 correlation against `tools/dh_reference.py`.
 ## Branch 5: `pt2-grad-5-fp32-host-b`
 
 **Summary.** `fp_type='FP32'` for the two large pair-loop products; B, Gh and Gamma
-in pinned host memory (`force_outcore`, or automatically when they do not fit).
+in pinned host memory (`force_outcore`, or automatically when they do not fit); the
+pair loop split over the GPUs of `gpu4pyscf.lib.multi_gpu` (contiguous ranges of
+active occupied orbitals, B broadcast or streamed from host memory by each GPU, the
+energies and the P blocks reduced on device 0).
 
 **How tested.** FP32 against FP64 (energy, gradient); the host pair loop in four
-blocks against the GPU loop; `force_outcore` against in-core intermediates.
+blocks against the GPU loop; `force_outcore` against in-core intermediates;
+`test_multi_gpu_pair_loop` (the split loop against one GPU for all occupied
+orbitals, FP64 and FP32, 1e-12; skipped with one GPU). On 2x L40S the split loop
+agrees with one GPU to 2.8e-14 in e_os (of 197) and bitwise in Gh; the same size of
+difference appears between two runs on one GPU (the order of the kernel's atomicAdds).
 
 **Review.**
-- Multi-GPU: not implemented in this branch (see the report: no multi-GPU node was
-  reachable for testing).
+- FP32 check of the host loop: its energies and P are compared at 1e-6, the bound
+  the test already used for Gh. cuBLAS may choose another SGEMM for the shorter
+  blocks of j, which moved e_os by 5.3e-8 on an L40S (sm_89) and 9.5e-8 on an H200
+  (sm_90), and by nothing on the V100; the FP64 pass keeps 1e-12.
+- FP32 pays off only on GPUs with a low FP64 rate: pair loop 1.55x to 1.73x faster
+  on the V100, 1.07x to 1.27x slower on the H200 (FP64 tensor cores). The default
+  stays FP64; the docstring could say this.
+- Multi-GPU: only the pair loop (the O(N^5) step) is split; the steps after it run
+  on device 0. `multi_gpu.array_reduce` emits a warning in its p2p branch
+  (`lib/multi_gpu.py:173`) on 2x L40S; it is upstream code and the result is correct.
 - `force_outcore` was a placeholder attribute; it now has a meaning for
   `make_rdm1` and the gradients, documented in the class docstring.
+
+## Builds and CI replica (whole stack, branch 5 at 51496666)
+
+The checks the upstream workflows run on a PR touching `gpu4pyscf/lib/**`, reproduced
+with the same toolchains where possible:
+
+| check (workflow) | here | result |
+|---|---|---|
+| lint (`lint.yml`) | ruff 0.15, `.ruff.toml` and the NPY selection, every head | no findings |
+| unit tests, single GPU (`unittest.yml`) | V100, PySCF 2.14, libxc 0.9.0, df/mp/grad/tdscf, CI markers, `-n 4` | 523 passed; master's one failure (PCM, no solvent library), one more skip (multi-GPU) |
+| unit tests, multi-GPU job's pins | PySCF 2.8, scipy 1.17, libxc 0.8.1, one V100 | 519 passed; same as master plus 16 new |
+| multi-GPU test | 2x L40S (SCC) | passes; 2x RTX 6000 (sm_75, as the CI's T4s): queued |
+| CUDA 11.8 wheel build (`pypi_wheel.yml`) | CUDA 11.8, gcc 11.2, `70;80-real`, all libraries | builds; mp/grad/df tests 51 passed, 1 skipped |
+| CUDA 12.8 build | gcc 13.2, `75-real;80-real;90-real` | builds; its sm_75 test is the queued 2x RTX 6000 job |
+| CUDA 12.8, same code before the test fix (`80;90`, pre-c9eea22a base) | H200, 1x and 2x L40S | all pass except the old FP32 bound of `test_host_pair_loop`; with the new bound the L40S passes, the H200's 9.5e-8 is under it (not rerun) |
+| HIP (`hip_build.yml`) | `rocm/dev-ubuntu-24.04:7.2.4` under Singularity, `HIP_ARCHITECTURES=all`, target mp | builds |
+| SYCL (`sycl-cpu-ci.yml`, build only) | oneAPI 2026.2.0 from Intel's conda channel, `SYCL_ARCHITECTURES=generic`, target mp | builds |
+
+Notes for the review:
+- The HIP and SYCL checks built the `mp` target (with its `gsycl` dependency for
+  SYCL), not every library as the workflows do; the other libraries are unchanged
+  by this work. Nothing ran on AMD or Intel hardware.
+- SCC's own `intel/2024.0` (icpx 2024.0.2) cannot build upstream master's SYCL
+  backend: it rejects `-fno-system-debug` from `lib/CMakeLists.txt`. This is a
+  toolchain-version issue, not part of this work.
+- CUDA 11: `gpu4pyscf-libxc-cuda11x` exists only up to 0.7, so the DFT tests ran
+  with an older libxc than the CUDA 12 runs. They pass.
+- SCC's GPUs are in `Exclusive_Process` mode. Upstream's `conftest.py` imports
+  gpu4pyscf, which creates a cuSOLVER handle in the xdist controller, so `-n 4`
+  cannot start workers there; the SCC runs therefore went sequentially. This does
+  not affect GitHub CI.

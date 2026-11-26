@@ -39,7 +39,7 @@ class Timer:
         return out
 
 
-def run(name, density_fit, frozen):
+def run(name, density_fit, frozen, fp32=False):
     method = systems.method_of(name)
     mol, auxmol = systems.build_molecule(name)
     nfrozen = systems.frozen_core(mol) if frozen else 0
@@ -76,7 +76,7 @@ def run(name, density_fit, frozen):
         return dfmp2_addons.decompose_j3c_gpu(mp, j2c_decomp, [cderi])[0]
     cderi = t('2-3 B', build_b)
     e_os, e_ss, gh, p_occ, p_vir = t('4 pair loop', dfmp2_rdm.pair_loop, cderi, mo_energy[act],
-                                     mo_energy[vir], mp.c_os, mp.c_ss)
+                                     mo_energy[vir], mp.c_os, mp.c_ss, fp32)
 
     def gammas():
         gam = dfmp2_rdm.solve_metric_transpose(j2c_decomp, gh)
@@ -120,12 +120,17 @@ def main():
     parser.add_argument('--repeat', type=int, default=3)
     parser.add_argument('--direct-scf', action='store_true', help='4-center SCF instead of density fitting')
     parser.add_argument('--no-frozen', action='store_true', help='correlate the core orbitals')
+    parser.add_argument('--fp32', action='store_true', help="the pair loop with fp_type='FP32'")
     args = parser.parse_args()
 
-    run(args.system, not args.direct_scf, not args.no_frozen)  # warm-up
-    runs = [run(args.system, not args.direct_scf, not args.no_frozen) for _ in range(args.repeat)]
+    opts = (args.system, not args.direct_scf, not args.no_frozen, args.fp32)
+    run(*opts)  # warm-up
+    runs = [run(*opts) for _ in range(args.repeat)]
     med = {k: statistics.median(r[0][k] for r in runs) for k in runs[0][0]}
-    print(f'{args.system} ({"direct" if args.direct_scf else "DF"} SCF, median of {args.repeat}, ms)')
+    gpus = cp.cuda.runtime.getDeviceCount()
+    print(f'{args.system} ({"direct" if args.direct_scf else "DF"} SCF, {"FP32" if args.fp32 else "FP64"}, '
+          f'{gpus} GPU{"s" if gpus > 1 else ""} {cp.cuda.runtime.getDeviceProperties(0)["name"].decode()}, '
+          f'median of {args.repeat}, ms)')
     pt2 = sum(med[k] for k in PT2_STEPS)
     for k in PT2_STEPS:
         print(f'  {k:22s} {med[k]:10.1f}')
