@@ -157,20 +157,24 @@ difference appears between two runs on one GPU (the order of the kernel's atomic
 
 ## Builds and CI replica (whole stack, branch 5 at 51496666)
 
-The checks the upstream workflows run on a PR touching `gpu4pyscf/lib/**`, reproduced
-with the same toolchains where possible:
+Checks that run automatically on a PR to master: `lint.yml`, both jobs of
+`unittest.yml` (single GPU on a V100, multi-GPU on 2x T4), `hip_build.yml` (PRs
+touching `gpu4pyscf/lib/**`, as this one does) and `sycl-jlse-ci.yml` (SYCL build and
+tests on an Intel GPU at JLSE; for PRs from forks a scheduled poller starts it).
+`sycl-cpu-ci.yml` runs only when started by hand, and `pypi_wheel.yml` (with the
+CUDA 11.8 wheels) only at release. Reproduced here:
 
-| check (workflow) | here | result |
+| check (workflow, trigger) | here | result |
 |---|---|---|
-| lint (`lint.yml`) | ruff 0.15, `.ruff.toml` and the NPY selection, every head | no findings |
-| unit tests, single GPU (`unittest.yml`) | V100, PySCF 2.14, libxc 0.9.0, df/mp/grad/tdscf, CI markers, `-n 4` | 523 passed; master's one failure (PCM, no solvent library), one more skip (multi-GPU) |
-| unit tests, multi-GPU job's pins | PySCF 2.8, scipy 1.17, libxc 0.8.1, one V100 | 519 passed; same as master plus 16 new |
-| multi-GPU test | 2x L40S (SCC) | passes; 2x RTX 6000 (sm_75, as the CI's T4s): queued |
-| CUDA 11.8 wheel build (`pypi_wheel.yml`) | CUDA 11.8, gcc 11.2, `70;80-real`, all libraries | builds; mp/grad/df tests 51 passed, 1 skipped |
-| CUDA 12.8 build | gcc 13.2, `75-real;80-real;90-real` | builds; its sm_75 test is the queued 2x RTX 6000 job |
-| CUDA 12.8, same code before the test fix (`80;90`, pre-c9eea22a base) | H200, 1x and 2x L40S | all pass except the old FP32 bound of `test_host_pair_loop`; with the new bound the L40S passes, the H200's 9.5e-8 is under it (not rerun) |
-| HIP (`hip_build.yml`) | `rocm/dev-ubuntu-24.04:7.2.4` under Singularity, `HIP_ARCHITECTURES=all`, target mp | builds |
-| SYCL (`sycl-cpu-ci.yml`, build only) | oneAPI 2026.2.0 from Intel's conda channel, `SYCL_ARCHITECTURES=generic`, target mp | builds |
+| lint (`lint.yml`, PR) | ruff 0.15, `.ruff.toml` and the NPY selection, every head, on the Mac | no findings |
+| unit tests, single GPU (`unittest.yml`, PR) | V100 node, PySCF 2.14, libxc 0.9.0, CI markers, `-n 4`; df, mp, grad and tdscf only (CI runs the whole package) | 523 passed; master's one failure (PCM, no solvent library), one more skip (multi-GPU) |
+| unit tests, multi-GPU job's pins (`unittest.yml`, PR) | V100 node, PySCF 2.8, scipy 1.17, libxc 0.8.1, one V100, same four directories | 519 passed; same as master plus 16 new |
+| multi-GPU test (`unittest.yml` multi-GPU job, PR) | SCC 2x L40S, mp tests and `test_dfmp2_grad.py` | passes; 2x RTX 6000 (sm_75, as the CI's T4s): queued |
+| HIP (`hip_build.yml`, PR) | SCC, `rocm/dev-ubuntu-24.04:7.2.4` under Singularity, `HIP_ARCHITECTURES=all`, target mp | builds |
+| SYCL on an Intel GPU (`sycl-jlse-ci.yml`, PR) | not reproduced (no Intel GPU); closest: build with the toolchain of `sycl-cpu-ci.yml` (manual), oneAPI 2026.2.0, `generic`, target mp, SCC | builds |
+| CUDA 11.8 build (`pypi_wheel.yml`, release) | SCC, CUDA 11.8, gcc 11.2, `70;80-real`, all libraries; tests on a V100 | builds; mp tests, `test_dfmp2_grad.py`, `test_df_rhf_grad.py`, `test_tdrks_grad.py`: 51 passed, 1 skipped |
+| CUDA 12.8 build (not a workflow) | SCC, gcc 13.2, `75-real;80-real;90-real` | builds; its sm_75 test is the queued 2x RTX 6000 job |
+| CUDA 12.8, same code before the test fix (not a workflow) | SCC, `80;90`, pre-c9eea22a base, H200, 1x and 2x L40S | all pass except the old FP32 bound of `test_host_pair_loop`; with the new bound the L40S passes, the H200's 9.5e-8 is under it (not rerun) |
 
 Notes for the review:
 - The HIP and SYCL checks built the `mp` target (with its `gsycl` dependency for
