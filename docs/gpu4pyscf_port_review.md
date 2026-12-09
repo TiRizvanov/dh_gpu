@@ -4,7 +4,9 @@ Local branches of a GPU4PySCF clone, developed on `base-6cf69ba` (GPU4PySCF
 6cf69ba3), rebased on upstream master 1d216e2c and then on c9eea22a (2026-11-24,
 without conflicts; the earlier heads are tagged `pt2-grad-N-*-on-6cf69ba` and
 `pt2-grad-N-*-on-1d216e2c`). Heads: `pt2-grad-1` cfbb7fe7, `-2` f7187c3d, `-3` 979b933e,
-`-4` 7bf0f216, `-5` 83e7843a. Each section is a draft PR
+`-4` 7bf0f216, `-5` 83e7843a; the cleanup of 2026-11-26 after this review moved them to
+`-2` b6576631, `-3` 6ac05482, `-4` a3b800bc, `-5` a20a0ba7 (`log_gpu4pyscf.txt`, last
+entry). Each section is a draft PR
 description in the format of PySCF's `.github/PULL_REQUEST_TEMPLATE.md`, followed by
 the review against `agent-recipes/skills/pyscf-pr-review.template.md` (PySCF) and
 `agent-recipes/skills/gpu4pyscf-coding-style.template.md` (GPU4PySCF).

@@ -256,12 +256,16 @@ Rules for numbers that go into the log:
 | pipeline: memory, batches, pair loop, streams (ideas 1, 6 to 9) | `src/dh_gpu.cu`, `src/pt2.cu` |
 | chemistry, reference data, gradient validation | `tools/`, `docs/theory.md` |
 
-## Toward GPU4PySCF
+## GPU4PySCF port
 
-`tools/dh_reference.py` is the blueprint of a GPU4PySCF version: CuPy
-arrays instead of NumPy, GPU4PySCF's CPKS solver, response functions and
-gradient integrals for the cheap terms, and the kernels of this repository
-(loaded through ctypes like GPU4PySCF's other CUDA libraries) for the
-expensive ones. Before a pull request, open an issue: GPU4PySCF's
-CONTRIBUTING describes its functions as performance-optimized versions of
-PySCF features, and PySCF has neither DF-MP2 gradients nor double hybrids.
+The method is ported to GPU4PySCF as five stacked branches on upstream
+master c9eea22a, in
+[gpu4pyscf-dh-gradients](https://github.com/TiRizvanov/gpu4pyscf-dh-gradients):
+DF-MP2 and SCS-MP2 analytic gradients on RHF references, double-hybrid
+gradients on RKS references, and an FP32, host-memory and multi-GPU pair
+loop. It is not yet submitted upstream.
+[docs/gpu4pyscf_port_report.md](docs/gpu4pyscf_port_report.md) has the
+validation and the V100 and H200 timings,
+[docs/gpu4pyscf_port.md](docs/gpu4pyscf_port.md) the design,
+[docs/gpu4pyscf_port_review.md](docs/gpu4pyscf_port_review.md) a review of
+each branch, and `log_gpu4pyscf.txt` every run.

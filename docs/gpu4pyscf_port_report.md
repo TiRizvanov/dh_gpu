@@ -2,7 +2,9 @@
 
 Local clone of GPU4PySCF, five stacked branches on upstream master
 c9eea22a (earlier heads tagged `*-on-6cf69ba` and `*-on-1d216e2c`); heads cfbb7fe7,
-f7187c3d, 979b933e, 7bf0f216, 83e7843a. Every number
+b6576631, 6ac05482, a3b800bc, a20a0ba7 after the cleanup of 2026-11-26 (before it
+f7187c3d, 979b933e, 7bf0f216, 83e7843a; the suites below were repeated on the new heads
+in job 7410 with the same result for every test). Every number
 below is in `log_gpu4pyscf.txt` with its job id; the per-branch review against
 PySCF's PR-review template is `docs/gpu4pyscf_port_review.md`.
 
